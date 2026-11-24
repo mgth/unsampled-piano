@@ -160,6 +160,21 @@ pub fn bench_sources(root: &Path) -> Result<Vec<Source>, String> {
             files: BTreeMap::new(),
         });
     }
+    // A newer version of the same commercial piano's D, rendered offline by
+    // its trial build: pp, mf and ff, its trial mutes eight black keys.
+    let d = main.join("out/catalog_clean/steinway_d_v9");
+    if d.is_dir() {
+        out.push(Source {
+            key: "commercial_d_v9".into(),
+            label: "Commercial D · 2026-11-24".into(),
+            description: "The commercial modelled piano's D, a newer version (trial build), rendered offline on 2026-11-24 with its default D program, equaliser, effects, reverb and bounce off: velocities 40 (pp), 60 (mf) and 100 (ff), held 3.5 s. The trial mutes F#2, G#2, A#2, C#6, D#6, F#6, G#6 and A#6: 80 keys. Not the same take as Commercial D (levels differ by 2 to 5 dB per register). Another model: info only".into(),
+            role: Role::Info,
+            dynamics: true,
+            held: None,
+            dir: d,
+            files: BTreeMap::new(),
+        });
+    }
     // Real pianos first, then the others; the bench's order within.
     out.sort_by_key(|s| s.role != Role::Target);
     Ok(out)
