@@ -186,7 +186,7 @@ pub struct Row {
 
 /// The help of a parameter: where it acts, what it does on the piano, then
 /// how the model implements it.
-pub fn about(ui: &mut Ui, p: &Param, value: Option<Value>, model: &PianoModel, key: &mut u8) {
+pub fn about(ui: &mut Ui, p: &Param, value: Option<Value>, model: &PianoModel, key: &mut Option<u8>) {
     // Wrapped: a long name must not widen the panel, and the pages with it.
     ui.horizontal_wrapped(|ui| {
         kind_mark(ui, matches!(p.kind, Kind::Live(_)));

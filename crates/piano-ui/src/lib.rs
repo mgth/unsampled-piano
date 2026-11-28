@@ -72,8 +72,9 @@ pub struct PianoUi {
     /// Parameter under the pointer (registry index), lighting its part in
     /// the page's sketch on the next frame.
     hovered: Option<usize>,
-    /// Key whose string the string sketch shows.
-    key: u8,
+    /// Key picked on the string or plan sketch (none until one is), which
+    /// they show and the 3D view marks.
+    key: Option<u8>,
     /// Preset folder (TOML files), when the host has one: either flat, or
     /// `instruments/<family>/*.toml` and `listening/*.toml`. Saving writes
     /// here.
@@ -162,7 +163,7 @@ impl PianoUi {
             mics: mics::MicView::default(),
             model: model::ModelView::default(),
             hovered: None,
-            key: 60,
+            key: None,
             presets,
             factory: Vec::new(),
             preset_name: String::new(),
@@ -588,7 +589,7 @@ impl PianoUi {
         ui.heading("Model");
         let values = self.registry.read(model);
         let lit = self.hovered.and_then(|i| sketches::locate(&self.registry.params()[i].path)).map_or(&[][..], |(_, parts)| parts);
-        let (shown, open) = self.model.show(ui, control, model, &self.registry, &values, &mut self.key, lit);
+        let (shown, open) = self.model.show(ui, control, model, &self.registry, &values, self.key, lit);
         if let Some(i) = shown.clicked {
             self.about = Some(i);
         }
