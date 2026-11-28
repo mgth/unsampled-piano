@@ -113,11 +113,10 @@ pub struct ModelView {
 #[derive(PartialEq)]
 struct Inputs {
     model: PianoModel,
-    key: u8,
+    key: Option<u8>,
     lit: Vec<Part>,
     show: [bool; 5],
     front: f32,
-    ink: egui::Color32,
     /// The engine's state as the layer shows it, to the colours'
     /// resolution, and the strings' clock while they move.
     state: Vec<u8>,
@@ -149,7 +148,7 @@ impl Inputs {
             }
             _ => {}
         }
-        Self { model: *model, key: o.key, lit: o.lit.to_vec(), show: [o.lid, o.frame, o.mics, o.case, o.fallboard], front: o.front, ink: o.ink, state, time }
+        Self { model: *model, key: o.key, lit: o.lit.to_vec(), show: [o.lid, o.frame, o.mics, o.case, o.fallboard], front: o.front, state, time }
     }
 }
 
@@ -577,7 +576,7 @@ impl ModelView {
         model: &PianoModel,
         registry: &Registry,
         values: &[Option<Value>],
-        key: &mut u8,
+        key: Option<u8>,
         lit: &[Part],
     ) -> (Shown, Option<&'static str>) {
         let gpu = self.gpu_state();
@@ -649,7 +648,7 @@ impl ModelView {
         let field = obs.as_ref().and_then(|o| self.board_field(ui.ctx(), model, o));
         let key_levels = obs.as_ref().map(|o| self.key_levels(o));
         let live = obs.as_ref().map(|o| Live { obs: o, keys: key_levels.as_ref().unwrap(), board: field.as_deref(), time: self.start.elapsed().as_secs_f32() / 8.0 });
-        let options = Options { key: *key, lit, lid: self.lid, frame: self.frame, mics: self.mics, case: self.case, fallboard: self.fallboard, front: 1.0 - self.front_clear, ink: ui.visuals().text_color() };
+        let options = Options { key, lit, lid: self.lid, frame: self.frame, mics: self.mics, case: self.case, fallboard: self.fallboard, front: 1.0 - self.front_clear };
         let layers = self.layers(model, live.as_ref(), &options);
         // Framed again for the other kind of piano (by the view, which
         // knows its shape).
@@ -1279,7 +1278,7 @@ mod tests {
     #[test]
     fn layers_are_built_again_only_when_what_they_show_changes() {
         let model = PianoModel::default();
-        let o = Options { key: 60, lit: &[], lid: true, frame: true, mics: true, case: true, fallboard: false, front: 1.0, ink: egui::Color32::WHITE };
+        let o = Options { key: None, lit: &[], lid: true, frame: true, mics: true, case: true, fallboard: false, front: 1.0 };
         let mut view = ModelView::default();
         let mut obs = Observation::default();
         let board = vec![0.0f32; BOARD_GRID.0 * BOARD_GRID.1];
@@ -1312,7 +1311,7 @@ mod tests {
     fn a_click_on_a_pedal_presses_it_and_the_next_lets_it_go() {
         use egui::{Event, PointerButton, Pos2, RawInput};
         let model = PianoModel::default();
-        let options = Options { key: 60, lit: &[], lid: true, frame: true, mics: true, case: true, fallboard: false, front: 1.0, ink: egui::Color32::WHITE };
+        let options = Options { key: None, lit: &[], lid: true, frame: true, mics: true, case: true, fallboard: false, front: 1.0 };
         let layers = view_layers(&model, &options);
         let scene = layers.0[1].clone();
         assert_eq!(scene.pedals.iter().map(|p| p.0).collect::<Vec<_>>(), [0, 1, 2]);
@@ -1370,7 +1369,7 @@ mod tests {
     fn pressing_the_keys_plays_them_and_elsewhere_turns_the_view() {
         use egui::{Event, PointerButton, Pos2, RawInput};
         let model = PianoModel::default();
-        let options = Options { key: 60, lit: &[], lid: true, frame: true, mics: true, case: true, fallboard: false, front: 1.0, ink: egui::Color32::WHITE };
+        let options = Options { key: None, lit: &[], lid: true, frame: true, mics: true, case: true, fallboard: false, front: 1.0 };
         let layers = view_layers(&model, &options);
         let scene = layers.0[1].clone();
         let ctx = egui::Context::default();

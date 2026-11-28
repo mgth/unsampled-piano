@@ -421,7 +421,7 @@ pub(super) struct Ctx<'a> {
     pub ends: &'a [StringEnds],
     pub hx: f64,
     pub obs: Option<&'a Observation>,
-    pub key: u8,
+    pub key: Option<u8>,
     pub lit: &'a dyn Fn(Part) -> bool,
     pub level: &'a dyn Fn(u8) -> f32,
     /// The keyboard across (plate y) and its white keys' width.
@@ -583,8 +583,8 @@ pub(super) fn keys(b: &mut Builder, c: &Ctx) {
         let base = if black { EBONY } else { IVORY };
         let top = if k.down {
             sketches::HIGHLIGHT
-        } else if m == c.key {
-            mix(base, sketches::HIGHLIGHT, 0.5)
+        } else if c.key == Some(m) {
+            sketches::SELECTED
         } else {
             c.pick(Part::Key, base)
         };
@@ -1569,7 +1569,7 @@ mod tests {
         let hx = hammer_x(model, &sb);
         let ends: Vec<_> = (21..=108u8).map(|m| string_ends(model, &sb, hx, m)).collect();
         let (lit, level) = (|_: Part| false, |_: u8| 0.0);
-        f(&Ctx { model, sb: &sb, ends: &ends, hx, obs: None, key: 60, lit: &lit, level: &level, span: keyboard_span(model, &sb), key_front: -0.44, key_back: -0.29, kz: -0.175, vertical: false });
+        f(&Ctx { model, sb: &sb, ends: &ends, hx, obs: None, key: None, lit: &lit, level: &level, span: keyboard_span(model, &sb), key_front: -0.44, key_back: -0.29, kz: -0.175, vertical: false });
     }
 
     #[test]
@@ -1646,7 +1646,7 @@ mod tests {
             ends: &ends,
             hx,
             obs: None,
-            key: 60,
+            key: None,
             lit: &lit,
             level: &level,
             span: keyboard_span(&model, &sb),

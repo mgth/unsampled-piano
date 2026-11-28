@@ -253,7 +253,7 @@ pub fn lit_in(sketch: Sketch, path: &str) -> &'static [Part] {
 }
 
 /// Draws `sketch`; the string sketch shows `key`, which its keyboard sets.
-pub fn draw(ui: &mut Ui, sketch: Sketch, model: &PianoModel, path: &str, key: &mut u8, width: f32) -> Response {
+pub fn draw(ui: &mut Ui, sketch: Sketch, model: &PianoModel, path: &str, key: &mut Option<u8>, width: f32) -> Response {
     let lit = lit_in(sketch, path);
     match sketch {
         Sketch::Action => action(ui, model, lit, path, width),
@@ -278,6 +278,10 @@ const ROD_X: f32 = 355.0;
 const PEDAL_Y: f32 = 176.0;
 
 pub(crate) const HIGHLIGHT: Color32 = Color32::from_rgb(239, 159, 39);
+/// The key picked on the sketches, apart from the played ones' [`HIGHLIGHT`].
+pub(crate) const SELECTED: Color32 = Color32::from_rgb(70, 150, 230);
+/// The key the string and plan sketches show until one is picked.
+const SHOWN_KEY: u8 = 60;
 pub(crate) const FELT: Color32 = Color32::from_rgb(222, 212, 188);
 const CORE: Color32 = Color32::from_rgb(140, 120, 100);
 pub(crate) const WOOD: Color32 = Color32::from_rgb(186, 117, 23);
@@ -576,7 +580,8 @@ const KEYS_Y: f32 = 228.0;
 
 /// One key's string, its unison, vibration, decay and partials, and the
 /// keyboard choosing the key (clicked or dragged).
-pub fn string(ui: &mut Ui, model: &PianoModel, lit: &[Part], path: &str, key: &mut u8, width: f32) -> Response {
+pub fn string(ui: &mut Ui, model: &PianoModel, lit: &[Part], path: &str, selected: &mut Option<u8>, width: f32) -> Response {
+    let key = &mut selected.unwrap_or(SHOWN_KEY);
     let k = width / W;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(W, SH) * k, Sense::hover());
     let at = |x: f32, y: f32| rect.min + Vec2::new(x, y) * k;
@@ -589,6 +594,7 @@ pub fn string(ui: &mut Ui, model: &PianoModel, lit: &[Part], path: &str, key: &m
         let u = (pos.x - keys.left()) / (ww * k);
         let upper = (pos.y - keys.top()) < 0.6 * keys.height();
         *key = key_at(u, upper);
+        *selected = Some(*key);
     }
     pick.on_hover_text("Click or drag along the keyboard to show another key's string");
     if !ui.is_rect_visible(rect) {
@@ -788,7 +794,8 @@ fn key_at(u: f32, upper: bool) -> u8 {
 /// right, as the pianist sees it; beside it, the side section (keyboard on
 /// the left, heights up) at its own scale. Clicking the keyboard picks the
 /// key whose string and bridge point are shown.
-pub fn plan(ui: &mut Ui, model: &PianoModel, lit: &[Part], key: &mut u8, width: f32) -> Response {
+pub fn plan(ui: &mut Ui, model: &PianoModel, lit: &[Part], selected: &mut Option<u8>, width: f32) -> Response {
+    let key = &mut selected.unwrap_or(SHOWN_KEY);
     let Some(sb) = model.soundboard else {
         return ui.label("This model has no soundboard: there is no case to draw.");
     };
@@ -825,6 +832,7 @@ pub fn plan(ui: &mut Ui, model: &PianoModel, lit: &[Part], key: &mut u8, width: 
     if let Some(pos) = pick.interact_pointer_pos().filter(|_| pick.clicked() || pick.dragged()) {
         let y = y1 - ((pos.x - rect.left()) / k - 8.0) as f64 / s as f64;
         *key = (21..=108u8).min_by(|&a, &b| (bridge_y(a) - y).abs().total_cmp(&(bridge_y(b) - y).abs())).unwrap_or(*key);
+        *selected = Some(*key);
     }
     pick.on_hover_text("Click or drag along the keyboard to pick a key");
     if !ui.is_rect_visible(rect) {

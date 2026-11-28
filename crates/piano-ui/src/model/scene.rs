@@ -209,7 +209,8 @@ pub struct Live<'a> {
 
 #[derive(Clone, Copy)]
 pub struct Options<'a> {
-    pub key: u8,
+    /// The key picked on the sketches, marked in [`sketches::SELECTED`].
+    pub key: Option<u8>,
     pub lit: &'a [Part],
     pub lid: bool,
     pub frame: bool,
@@ -222,8 +223,6 @@ pub struct Options<'a> {
     /// How solid a grand's front is above its fallboard, up to the case's
     /// top (0 left out … 1 solid).
     pub front: f32,
-    /// Text colour of the theme (the key shown).
-    pub ink: Color32,
 }
 
 /// Board grid: points along x (the strings) and across.
@@ -2502,9 +2501,9 @@ pub fn build_layer(model: &PianoModel, live: Option<&Live>, o: &Options, layer: 
         b.mat = if wound { Material::Copper } else { Material::Steel };
         let (wire, plain) = string_d(model, m);
         let base = if lit(Part::Length) || lit(Part::Unison) { sketches::HIGHLIGHT } else { base };
-        let c = if m == o.key { o.ink } else { mix(base, sketches::HIGHLIGHT, level * 0.8) };
+        let c = if o.key == Some(m) { sketches::SELECTED } else { mix(base, sketches::HIGHLIGHT, level * 0.8) };
         // What is not its speaking length does not move.
-        let still = if m == o.key { o.ink } else { base };
+        let still = if o.key == Some(m) { sketches::SELECTED } else { base };
         // Across the unison, 2.5 mm apart (thick strings wider).
         let gap = unison_gap(model, m);
         let (dx, dy) = (bx - ax, by - ay);
@@ -2515,7 +2514,7 @@ pub fn build_layer(model: &PianoModel, live: Option<&Live>, o: &Options, layer: 
         // a little lower on the plate.
         let (ux, uy) = (dx / len, dy / len);
         let rear = hitch_length(&outline, (bx, by), (ux, uy), rear_wanted(&sb, m, len));
-        let tail = if m == o.key { o.ink } else { pick(Part::Frame, HITCH) };
+        let tail = if o.key == Some(m) { sketches::SELECTED } else { pick(Part::Frame, HITCH) };
         // Over the bridge, between its two pins: the speaking length ends
         // against the front pin, to one side, and the string crosses to
         // the other side of the back pin (side bearing).
@@ -2900,7 +2899,7 @@ mod tests {
     use super::*;
 
     fn options() -> Options<'static> {
-        Options { key: 60, lit: &[], lid: true, frame: true, mics: true, case: true, fallboard: false, front: 1.0, ink: Color32::WHITE }
+        Options { key: None, lit: &[], lid: true, frame: true, mics: true, case: true, fallboard: false, front: 1.0 }
     }
 
     #[test]
@@ -3305,7 +3304,7 @@ mod tests {
         let mut model = PianoModel::default();
         for (case, vertical) in [(true, false), (false, false), (true, true)] {
             model.soundboard.as_mut().unwrap().vertical = vertical;
-            let s = build(&model, None, &Options { key: 0, case, ..options() });
+            let s = build(&model, None, &Options { key: None, case, ..options() });
             let paint = Material::Paint as u8 as f32;
             let mut colours: Vec<_> = s.tris.iter().filter(|v| v.mat == paint).map(|v| v.color.map(|c| (c * 255.0).round() as u8)).collect();
             colours.sort();
@@ -3531,12 +3530,26 @@ mod tests {
         levels[60] = 1.0;
         let field = vec![0.5; BOARD_GRID.0 * BOARD_GRID.1];
         let live = Live { obs: &obs, keys: &levels, board: Some(&field), time: 0.1 };
-        let o = Options { key: 40, ..options() };
+        let o = Options { key: Some(40), ..options() };
         let still = build(&m, None, &o);
         let playing = build(&m, Some(&live), &o);
         // The struck key's strings drawn in segments, its damper lifted.
         assert!(playing.lines.len() > still.lines.len());
         assert_ne!(playing.tris, still.tris);
+    }
+
+    #[test]
+    fn only_a_picked_key_is_marked() {
+        let m = PianoModel::default();
+        let c = sketches::SELECTED;
+        let rgb = [c.r(), c.g(), c.b()].map(|x| x as f32 / 255.0);
+        let marked = |v: &[Vertex]| v.iter().filter(|v| v.color[..3].iter().zip(rgb).all(|(a, b)| (a - b).abs() < 1e-3)).count();
+        // None picked: nothing in its colour, played or not.
+        let none = build(&m, None, &options());
+        assert_eq!((marked(&none.tris), marked(&none.lines)), (0, 0));
+        // One picked: its key top and its strings.
+        let picked = build(&m, None, &Options { key: Some(40), ..options() });
+        assert!(marked(&picked.tris) > 0 && marked(&picked.lines) > 0);
     }
 }
 
