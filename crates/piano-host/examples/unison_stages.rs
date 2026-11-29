@@ -66,9 +66,7 @@ fn main() {
     let sr = 48_000.0;
     let inst = piano_core::instrument::Instrument::new(model, sr);
     let model = inst.model;
-    let v = model.velocity.hammer_speed(vel);
-    let spread = model.unison.spread_at(v);
-    println!("# velocity {vel}: hammer {v:.2} m/s, hit spread {spread:.3}");
+    println!("# velocity {vel}");
     println!(
         "note,k,f,sigma_s,re_eps,im_eps,split_hz,modes(df_hz:sigma:hit_db:out_db),early_dbs,late_dbs,level03_db,fast_sigma,slow_sigma,knee_db,sideways0_db,sideways03_db"
     );
@@ -79,6 +77,11 @@ fn main() {
         let n = nm.n_osc;
         let pol = model.polarization.at(note);
         let heights = model.unison.heights(note);
+        // The hammer's speed on this key, with its own regulation
+        // (`technician.blow`), and the unevenness of the blow at that speed.
+        let v = model.hammer_speed(note, vel);
+        let spread = model.unison.spread_at(v);
+        println!("# note {note}: hammer {v:.2} m/s, hit spread {spread:.3}");
         println!("# note {note}: T {:.1} N, L {:.4} m, T/L {:.0} 1/s per s/kg, strings {ns}, detune {:?} cents, B {:.3e}", np.tension, np.length, np.tension / np.length, &np.detune[..ns], np.b);
         let lag: Vec<f64> = (0..ns).map(|j| heights[j] * model.unison.height_spread / v.max(0.05)).collect();
         for ki in 0..nm.n_partials {

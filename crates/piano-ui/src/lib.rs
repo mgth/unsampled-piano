@@ -10,6 +10,7 @@ pub mod sections;
 pub mod shot;
 mod simple;
 mod sketches;
+mod technician;
 mod widgets;
 mod wheel;
 
@@ -41,10 +42,14 @@ const VIEW_MIN_WIDTH: f32 = 260.0;
 /// Height of the help, under the page, before it was first laid out.
 const HELP_HEIGHT: f32 = 40.0;
 
-/// The least the help leaves the page above it, and the page's figures
-/// leave its parameters.
+/// The least the help leaves the page above it, and the most of the column
+/// it takes; the most of the view's height the page's figures take under it.
 const PAGE_MIN_HEIGHT: f32 = 200.0;
-const ROWS_MIN_HEIGHT: f32 = 110.0;
+const HELP_SHARE: f32 = 0.5;
+const FIGURES_SHARE: f32 = 0.45;
+const VIEW_MIN_HEIGHT: f32 = 300.0;
+/// The least a sketch narrows to so that a page's figures share a row.
+const SKETCH_MIN_WIDTH: f32 = 280.0;
 
 /// Takes `wanted` as the height a part of the column gets on the next
 /// frame, drawn at once when it changed.
@@ -86,7 +91,10 @@ pub struct PianoUi {
     /// What the help and the page's figures take in height, as last laid
     /// out: each gets that much of the column, as far as it has it.
     help_height: f32,
+    /// The page (and whether it is searched) `help_height` was grown on.
+    help_page: (usize, bool),
     figures_height: f32,
+    figures_shown: Option<egui::Rect>,
     /// The help as last drawn, and its button.
     help_shown: Option<egui::Rect>,
     help_button: Option<egui::Rect>,
@@ -94,6 +102,7 @@ pub struct PianoUi {
     wheel_shown: Option<egui::Rect>,
     mics: mics::MicView,
     model: model::ModelView,
+    tech: technician::TechView,
     /// Parameter under the pointer (registry index), lighting its part in
     /// the page's sketch on the next frame.
     hovered: Option<usize>,
@@ -184,12 +193,15 @@ impl PianoUi {
             help_open: true,
             side_shown: None,
             help_height: HELP_HEIGHT,
+            help_page: (0, true),
             figures_height: 0.0,
+            figures_shown: None,
             help_shown: None,
             help_button: None,
             wheel_shown: None,
             mics: mics::MicView::default(),
             model: model::ModelView::default(),
+            tech: technician::TechView::default(),
             hovered: None,
             key: None,
             presets,
@@ -454,7 +466,7 @@ impl PianoUi {
             }
             ui.add_space(6.0);
             for (i, s) in SECTIONS.iter().enumerate() {
-                if !self.section.contains(&i) {
+                if !self.section.contains(&i) && s.view != View::Technician {
                     continue;
                 }
                 if ui.selectable_label(self.page == i && self.search.is_empty(), s.title).clicked() {
@@ -489,11 +501,18 @@ impl PianoUi {
         // than leaves the view its room.
         let widest = (ui.available_width() - VIEW_MIN_WIDTH).max(SIDE_MIN_WIDTH);
         self.help_shown = None;
+        let (about, tech_about) = (self.about, self.tech.about);
         let side = egui::Panel::right("piano-side").resizable(true).default_size(SIDE_WIDTH.min(widest)).size_range(SIDE_MIN_WIDTH..=widest).show(ui, |ui| {
             if self.help_open {
-                // As high as what it tells, so that it reads without
-                // scrolling, as far as the page keeps some room above it.
-                let height = self.help_height.min((ui.available_height() - PAGE_MIN_HEIGHT).max(HELP_HEIGHT));
+                // As high as the longest help read on this page, so that it
+                // reads without scrolling and the rows above keep their room
+                // from one help to the next; half the column at most.
+                if self.help_page != (self.page, self.search.is_empty()) {
+                    self.help_page = (self.page, self.search.is_empty());
+                    self.help_height = HELP_HEIGHT;
+                }
+                let column = ui.available_height();
+                let height = self.help_height.min(column * HELP_SHARE).min((column - PAGE_MIN_HEIGHT).max(HELP_HEIGHT));
                 let panel = egui::Panel::bottom("piano-about").resizable(false).exact_size(height).frame(egui::Frame::NONE).show(ui, |ui| {
                     egui::ScrollArea::vertical().id_salt("piano-about").auto_shrink(false).min_scrolled_height(0.0).show(ui, |ui| {
                         ui.add_space(6.0);
@@ -504,38 +523,27 @@ impl PianoUi {
                         let width = ui.available_width();
                         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).layout(*ui.layout()));
                         match self.about {
+                            _ if self.tech.about.is_some() => {
+                                technician::about(&mut inner, self.tech.about.unwrap_or_default(), &model, self.key);
+                            }
                             Some(i) => {
                                 let p = &self.registry.params()[i];
-                                widgets::about(&mut inner, p, piano_params::get(&model, &p.path), &model, &mut self.key);
+                                // Its sketch is not drawn twice: the page shows it under the view.
+                                let drawn = self.figured().is_some_and(|s| matches!((s.view, sketches::locate(&p.path)), (View::Sketches(list), Some((k, _))) if list.contains(&k)));
+                                widgets::about(&mut inner, p, piano_params::get(&model, &p.path), &model, &mut self.key, !drawn);
                             }
                             None => {
                                 inner.label(RichText::new("Move a control or click its name to read here what it does.").weak());
                             }
                         }
                         ui.allocate_space(egui::vec2(width, inner.min_rect().height()));
-                        fit(ui, &mut self.help_height, 6.0 + inner.min_rect().height() + 6.0);
+                        let wanted = 6.0 + inner.min_rect().height() + 6.0;
+                        if wanted > self.help_height {
+                            fit(ui, &mut self.help_height, wanted);
+                        }
                     });
                 });
                 self.help_shown = Some(panel.response.rect);
-            }
-            // The page's sketches and curves, in a room of their own above
-            // its parameters: these scroll under them.
-            if let Some(s) = self.figured() {
-                let column = ui.max_rect().height();
-                let height = self.figures_height.min(column * 0.4).min((ui.available_height() - ROWS_MIN_HEIGHT).max(0.0));
-                egui::Panel::top("piano-figures").resizable(false).exact_size(height).frame(egui::Frame::NONE).show(ui, |ui| {
-                    let area = egui::ScrollArea::vertical().id_salt("piano-figures").auto_shrink(false).min_scrolled_height(0.0).show(ui, |ui| {
-                        ui.add_space(4.0);
-                        ui.heading(s.title);
-                        let drawn: &[sketches::Sketch] = match s.view {
-                            View::Sketches(list) => list,
-                            _ => &[],
-                        };
-                        self.figures(ui, drawn, s.curves, control, &model);
-                        ui.add_space(4.0);
-                    });
-                    fit(ui, &mut self.figures_height, area.content_size.y);
-                });
             }
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                 // A scope of its own: the help opening under it must not
@@ -560,21 +568,50 @@ impl PianoUi {
         });
         self.side_shown = Some(side.response.rect);
 
-        // The instrument, in sight whatever the page.
+        // The instrument, in sight whatever the page; under it the page's
+        // sketches and curves, across the view's width, so that the rows
+        // beside keep the column to themselves.
+        self.figures_shown = None;
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::NULL.with("piano-view")), |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    let lit = self.hovered.and_then(|i| sketches::locate(&self.registry.params()[i].path)).map_or(&[][..], |(_, parts)| parts);
-                    if let Some(page) = self.model.show(ui, control, &model, &self.registry, self.key, lit) {
-                        self.open_page(page);
-                    }
+            if let Some(s) = self.figured() {
+                // The view keeps the larger of its share and its least height.
+                let room = ui.available_height();
+                let height = self.figures_height.min((room * FIGURES_SHARE).max(room - VIEW_MIN_HEIGHT));
+                let panel = egui::Panel::bottom("piano-figures").resizable(false).exact_size(height).frame(egui::Frame::NONE).show(ui, |ui| {
+                    let area = egui::ScrollArea::vertical().id_salt("piano-figures").auto_shrink(false).min_scrolled_height(0.0).show(ui, |ui| {
+                        ui.add_space(6.0);
+                        let drawn: &[sketches::Sketch] = match s.view {
+                            View::Sketches(list) => list,
+                            _ => &[],
+                        };
+                        self.figures(ui, drawn, s.curves, control, &model);
+                    });
+                    fit(ui, &mut self.figures_height, area.content_size.y);
+                });
+                self.figures_shown = Some(panel.response.rect);
+            }
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::NULL.with("piano-view")), |ui| {
+                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                        let lit = self.hovered.and_then(|i| sketches::locate(&self.registry.params()[i].path)).map_or(&[][..], |(_, parts)| parts);
+                        if let Some(page) = self.model.show(ui, control, &model, &self.registry, self.key, lit) {
+                            self.open_page(page);
+                        }
+                    });
                 });
             });
         });
+        // The help last asked for, a parameter's or a table's, is shown.
+        if self.about != about {
+            self.tech.about = None;
+        } else if self.tech.about != tech_about && self.tech.about.is_some() {
+            self.about = None;
+        }
+        self.tech.end_frame(control);
     }
 
-    /// The section shown when it has sketches or curves: they go above its
-    /// parameters.
+    /// The section shown when it has sketches or curves: they go under the
+    /// view.
     fn figured(&self) -> Option<&'static Section> {
         let s = SECTIONS.get(self.page).filter(|_| self.search.is_empty())?;
         (matches!(s.view, View::Sketches(list) if !list.is_empty()) || !s.curves.is_empty()).then_some(s)
@@ -595,7 +632,7 @@ impl PianoUi {
             })
             .collect();
 
-        if !searching && self.figured().is_none() {
+        if !searching {
             let s = &SECTIONS[self.page.min(SECTIONS.len() - 1)];
             ui.heading(s.title);
             if s.view == View::Simple {
@@ -607,6 +644,11 @@ impl PianoUi {
                     self.about = shown.touched;
                 }
                 self.hovered = shown.hovered;
+                return;
+            }
+            if s.view == View::Technician {
+                self.tech.show(ui, control, model, &mut self.key);
+                self.hovered = None;
                 return;
             }
             if s.view == View::Mics {
@@ -670,8 +712,8 @@ impl PianoUi {
         self.hovered = shown.hovered;
     }
 
-    /// A page's sketches and curves, packed in rows: sketches 380 px wide,
-    /// curves sharing the width (at least 160 px each).
+    /// A page's sketches and curves, packed in rows: sketches up to 380 px
+    /// wide, curves sharing the width (at least 160 px each).
     fn figures(&mut self, ui: &mut Ui, drawn: &[sketches::Sketch], curves: &[sections::Curve], control: &mut dyn PianoControl, model: &PianoModel) {
         enum Fig<'a> {
             Sketch(sketches::Sketch),
@@ -679,9 +721,14 @@ impl PianoUi {
         }
         let gap = ui.spacing().item_spacing.x;
         let avail = ui.available_width();
-        let n = curves.len() as f32;
-        let curve_w = ((avail - gap * (n - 1.0)) / n.max(1.0)).clamp(160.0, 420.0);
-        let sketch_w = 380.0f32.min(avail);
+        let (ns, n) = (drawn.len() as f32, curves.len() as f32);
+        // All in one row where the sketches can narrow to make it; the
+        // sketches in a row otherwise, the curves after them.
+        let one_row = n > 0.0 && ns * SKETCH_MIN_WIDTH + n * 160.0 + gap * (ns + n - 1.0) <= avail;
+        let beside = if one_row { n * (160.0 + gap) } else { 0.0 };
+        let sketch_w = ((avail - beside - gap * (ns - 1.0)) / ns.max(1.0)).clamp(SKETCH_MIN_WIDTH.min(avail), 380.0);
+        let rest = if one_row { avail - ns * (sketch_w + gap) } else { avail };
+        let curve_w = ((rest - gap * (n - 1.0)) / n.max(1.0)).clamp(160.0, 420.0);
         let figs: Vec<(Fig, f32)> = drawn
             .iter()
             .map(|&s| (Fig::Sketch(s), sketch_w))
@@ -1185,7 +1232,8 @@ mod slider_tests {
             let at = |ui: &mut PianoUi, control: &mut MockControl, events| frame_at(size, ui, control, &ctx, events);
             at(&mut ui, &mut control, vec![]);
             at(&mut ui, &mut control, vec![]);
-            let (c, r) = wheel::hub(ui.wheel_shown.expect("the wheel on the Tuning page"));
+            for _ in 0..3 { eprintln!("DBG {:?} {:?} {}", ui.wheel_shown, ui.figures_shown, ui.figures_height); at(&mut ui, &mut control, vec![]); }
+        let (c, r) = wheel::hub(ui.wheel_shown.expect("the wheel on the Tuning page"));
             // G, pressed, then moved clockwise (sharper).
             let out = wheel::dir(700.0);
             let along = Vec2::new(-out.y, out.x);
@@ -1312,6 +1360,41 @@ mod slider_tests {
     /// Whatever it tells, the help stays at the foot of the column, across
     /// it, the page keeping its room above it; and closed, only its button brings it
     /// back.
+    /// On a page with figures the rows keep the column: the figures are
+    /// under the view, and the help only ever takes room once per page (a
+    /// shorter help leaves the rows where they are), half the column at most.
+    #[test]
+    fn the_rows_keep_their_room_whatever_the_help_and_the_figures() {
+        let ctx = egui::Context::default();
+        let mut ui = PianoUi::new(None);
+        ui.open_page("Tuning");
+        let mut control = MockControl::new(PianoModel::default());
+        frame(&mut ui, &mut control, &ctx, vec![]);
+        frame(&mut ui, &mut control, &ctx, vec![]);
+        let side = ui.side_shown.unwrap();
+        let figures = ui.figures_shown.expect("the page's figures");
+        assert!(figures.right() <= side.left(), "{figures:?} beside {side:?}");
+        assert!(figures.top() >= side.top() + VIEW_MIN_HEIGHT.min(side.height() * (1.0 - FIGURES_SHARE)) - 1.0, "{figures:?} under the view");
+        let mut top = ui.help_shown.unwrap().top();
+        for i in 0..ui.registry.params().len() {
+            ui.about = Some(i);
+            frame(&mut ui, &mut control, &ctx, vec![]);
+            frame(&mut ui, &mut control, &ctx, vec![]);
+            let now = ui.help_shown.unwrap();
+            assert!(now.top() <= top, "{}: the rows given room back, to jump again", ui.registry.params()[i].path);
+            assert!(now.height() <= side.height() * HELP_SHARE + 1.0, "{now:?} in {side:?}");
+            assert_eq!(ui.figures_shown, Some(figures));
+            top = now.top();
+        }
+        // Another page starts from its own help again.
+        ui.about = None;
+        ui.open_page("Simple");
+        frame(&mut ui, &mut control, &ctx, vec![]);
+        frame(&mut ui, &mut control, &ctx, vec![]);
+        assert!(ui.help_shown.unwrap().top() > top);
+        assert_eq!(ui.figures_shown, None);
+    }
+
     #[test]
     fn the_help_panel_stays_until_its_button_closes_it() {
         let ctx = egui::Context::default();

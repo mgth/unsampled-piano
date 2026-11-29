@@ -179,6 +179,9 @@ const CURATED: &[(&str, &str, &str, f64, f64, bool)] = &[
     // The rim's glued ledge: 0 lets the edge turn freely, the Concert grand's 1500
     // is fitted on a real D's board, 10000 is all but clamped.
     ("soundboard.structure.edge_spring", "Rim ledge stiffness", "N·m/rad/m", 0.0, 10000.0, false),
+    // The bridge pins under the strings' grip: 0 is pins that do not give, 1 to 4 MN/m
+    // per string the estimate for two steel pins and the wood under them.
+    ("soundboard.structure.grip_pin_stiffness", "Bridge pin stiffness", "N/m", 0.0, 2.0e7, false),
     ("hammer_mass_scale", "Hammer mass", "", 0.25, 2.0, true),
     ("strike_ratio", "Strike point", "", 0.06, 0.2, false),
     ("strike_ratio_spread", "Strike point spread", "", 0.0, 0.003, false),

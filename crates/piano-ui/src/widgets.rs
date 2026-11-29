@@ -197,8 +197,9 @@ pub struct Row {
 }
 
 /// The help of a parameter: where it acts, what it does on the piano, then
-/// how the model implements it.
-pub fn about(ui: &mut Ui, p: &Param, value: Option<Value>, model: &PianoModel, key: &mut Option<u8>) {
+/// how the model implements it. Its sketch is left out (`sketched` false)
+/// where the page already shows it.
+pub fn about(ui: &mut Ui, p: &Param, value: Option<Value>, model: &PianoModel, key: &mut Option<u8>, sketched: bool) {
     // Wrapped: a long name must not widen the panel, and the pages with it.
     ui.horizontal_wrapped(|ui| {
         kind_mark(ui, matches!(p.kind, Kind::Live(_)));
@@ -209,7 +210,7 @@ pub fn about(ui: &mut Ui, p: &Param, value: Option<Value>, model: &PianoModel, k
     let now = value.map_or("off in this model".into(), |v| format!("{}{unit}", show(v.as_f64())));
     ui.label(RichText::new(format!("{now} (default {}{unit})", show(p.default.as_f64()))).weak());
     ui.add_space(8.0);
-    if let Some((sketch, _)) = crate::sketches::locate(&p.path) {
+    if let Some((sketch, _)) = crate::sketches::locate(&p.path).filter(|_| sketched) {
         crate::sketches::draw(ui, sketch, model, &p.path, key, ui.available_width().min(440.0));
         ui.add_space(8.0);
     }
