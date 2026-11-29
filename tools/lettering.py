@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The name on the fallboard of the Model page's 3D view: a word's glyph
+"""The name on the fallboard of the instrument's 3D view: a word's glyph
 outlines from a font, flattened, laid out, their holes bridged into their
 outlines and cut into triangles, written as Rust constants so that the
 interface needs neither the font nor a font engine.

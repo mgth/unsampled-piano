@@ -48,7 +48,7 @@ These two parts are heavy and stiff. They move much less than the soundboard and
 
 Until 2026-10-28 the frame was a 1.75 × 1.3 m rectangle. When the board's outline went on by default that day, the frame plate inherited it by accident: the board's normalised polygon, laid on the frame's own rectangle, put its bentside 15–20 cm in front of the case's, and nobody measured it. The interface still drew a rectangle.
 
-Since then the frame has the case's shape on purpose, as a real plate does, and reaches the tail. The interface's Model page and plan draw that outline.
+Since then the frame has the case's shape on purpose, as a real plate does, and reaches the tail. The interface's instrument view and plan draw that outline.
 
 Its outlined plate has its own modes up to 3 kHz (the board's stop at 1.5 kHz), the rectangle's above. Above the corner, the rectangle's modes cut at the outline radiate from its edge, where their cells no longer cancel. With the board's 1.5 kHz the frame came out louder than the note at C7 (+4 dB) and at D7 (−9 dB, against −26 with its own modes). The iron plate is stiff and has few modes: building them takes 23 ms up to 3 kHz (9 ms at 1.5 kHz, 130 ms at 6 kHz, 1 s at 12 kHz).
 

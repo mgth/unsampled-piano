@@ -270,6 +270,9 @@ const H: f32 = 254.0;
 
 const STRING_Y: f32 = 30.0;
 const STRIKE_X: f32 = 150.0;
+/// The hammer shank's flange and the jack under its knuckle (grand).
+const FLANGE_X: f32 = 84.0;
+const JACK_X: f32 = 110.0;
 const DAMPER_X: f32 = 300.0;
 const KEY_Y: f32 = 130.0;
 const KEYBED_Y: f32 = 150.0;
@@ -459,7 +462,7 @@ pub fn action(ui: &mut Ui, model: &PianoModel, lit: &[Part], path: &str, width: 
         // The finger, and the hammer's flight it sets.
         arrow(&p, at(47.0, 98.0), at(47.0, KEY_Y - 6.0), outline(Part::Key));
         label(56.0, 100.0, Align2::LEFT_TOP, "Velocity", Some(Part::Key));
-        arrow(&p, at(STRIKE_X - 24.0, 84.0), at(STRIKE_X - 24.0, 46.0), outline(Part::Key));
+        arrow(&p, at(STRIKE_X - 24.0, 76.0), at(STRIKE_X - 24.0, 46.0), outline(Part::Key));
         if lit(Part::Key) {
             let v = &model.velocity;
             let text = format!("{:.2}–{:.1} m/s", v.vmin, v.vmax);
@@ -468,21 +471,28 @@ pub fn action(ui: &mut Ui, model: &PianoModel, lit: &[Part], path: &str, width: 
         }
 
         // Hammer: shank from its flange, wooden molding, core, top felt (its
-        // depth exaggerated, from the model).
-        p.line_segment([at(STRIKE_X, 80.0), at(255.0, 88.0)], line(3.0, if lit(Part::Shank) { HIGHLIGHT } else { WOOD }));
+        // depth exaggerated, from the model). The flange is on the
+        // pianist's side of the head, the dampers beyond it.
+        p.line_segment([at(STRIKE_X, 80.0), at(FLANGE_X, 88.0)], line(3.0, if lit(Part::Shank) { HIGHLIGHT } else { WOOD }));
         if lit(Part::Shank) {
             label(STRIKE_X + 20.0, 60.0, Align2::LEFT_CENTER, &shank_text(model), Some(Part::Shank));
         }
-        p.circle_stroke(at(255.0, 88.0), 3.5 * k, line(1.0, weak));
-        p.line_segment([at(212.0, 85.0), at(212.0, KEY_Y)], line(2.0, weak));
+        p.circle_stroke(at(FLANGE_X, 88.0), 3.5 * k, line(1.0, weak));
+        // The wippen, hinged at its back and lifted by the key's capstan
+        // behind the balance point; at its front the jack, under the
+        // shank's knuckle near the flange.
+        p.line_segment([at(JACK_X, 105.0), at(248.0, 109.0)], line(2.0, weak));
+        p.circle_stroke(at(248.0, 109.0), 3.0 * k, line(1.0, weak));
+        p.line_segment([at(226.0, 109.0), at(226.0, KEY_Y)], line(2.0, weak));
+        p.line_segment([at(JACK_X, 105.0), at(JACK_X, 86.0)], line(2.0, weak));
         // The repetition lever (double escapement) holds the hammer halfway
         // down, ready to be thrown again before the key is fully up.
         let lever = if lit(Part::Repetition) { line(2.5, HIGHLIGHT) } else { line(1.5, weak) };
-        p.line_segment([at(194.0, 100.0), at(232.0, 92.0)], lever);
-        p.circle_stroke(at(194.0, 100.0), 2.5 * k, line(1.0, weak));
+        p.line_segment([at(152.0, 100.0), at(JACK_X - 8.0, 91.0)], lever);
+        p.circle_stroke(at(152.0, 100.0), 2.5 * k, line(1.0, weak));
         if lit(Part::Repetition) {
             let text = if model.repetition_time > 0.0 { "Repetition lever (limited)" } else { "Repetition lever" };
-            label(190.0, 100.0, Align2::RIGHT_CENTER, text, Some(Part::Repetition));
+            label(158.0, 97.0, Align2::LEFT_CENTER, text, Some(Part::Repetition));
         }
         let (depth, key) = felt_depth(model, path);
         let t = (depth as f32 * 8.0).clamp(1.5, 10.0);
@@ -557,7 +567,7 @@ pub fn action(ui: &mut Ui, model: &PianoModel, lit: &[Part], path: &str, width: 
         knock(&p, at(36.0, KEYBED_Y), 7.0 * k, lit(Part::KeybedKnock), weak);
         knock(&p, at(DAMPER_X, STRING_Y), 7.0 * k, lit(Part::DamperLanding), weak);
         knock(&p, at(290.0, TRAY_Y + 2.0), 7.0 * k, lit(Part::PedalKnock), weak);
-        knock(&p, at(240.0, 100.0), 7.0 * k, lit(Part::ActionKnock), weak);
+        knock(&p, at(JACK_X + 14.0, 96.0), 7.0 * k, lit(Part::ActionKnock), weak);
         if lit(Part::ActionKnock) {
             label(STRIKE_X + 20.0, 60.0, Align2::LEFT_CENTER, "Action knock (direct)", Some(Part::ActionKnock));
         }

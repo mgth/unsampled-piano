@@ -146,7 +146,7 @@ The dimensioned drawing "STEINWAY D (2,74 m)" of Boutillon, Ege & Paulello (Acou
 
 - **Scale.** The ribs' long edges, found on the image across their direction, against the drawing's own figures: 0.8888 mm a pixel over the 1.85 m from the third rib to the seventeenth, each of the fourteen gaps and fifteen widths giving 0.86 to 0.91.
 - **With that scale** the outer line is 1.455 m wide and 2.10 m long, the inner one 1.37 m and 2.05 m. The margin between them, measured on the drawing: 3.8 cm along the spine, 3.7 at the tail, 4.4 to 4.7 along the bentside, 4.9 at the treble cheek, 2.8 along the belly rail.
-- **The case.** A D is 157 cm wide: 5.75 cm of outer rim on each side of the outer line, 9.8 cm of rim in all with the margin. The preset's 1.46 m with its rim of 8.3 cm (`rim.thickness`, counted outwards from the outline, as the Model page draws it) makes a case 1.63 m wide; on the inner line it is 1.54 m.
+- **The case.** A D is 157 cm wide: 5.75 cm of outer rim on each side of the outer line, 9.8 cm of rim in all with the margin. The preset's 1.46 m with its rim of 8.3 cm (`rim.thickness`, counted outwards from the outline, as the instrument view draws it) makes a case 1.63 m wide; on the inner line it is 1.54 m.
 - **Plath's Figure 4.1**, a factory-style drawing put to scale by his own table of fifteen bridge points (cm from the case's outer corner; the figure's dots fit the table within 13 mm rms): its outline is 1.455 m wide at the treble cheek and 2.12 m long. It is the panel's edge too.
 - **Not checked**: the keyboard's width, which the drawing does not show, and the D's length, which no line of it spans.
 
@@ -160,7 +160,7 @@ The dimensioned drawing "STEINWAY D (2,74 m)" of Boutillon, Ege & Paulello (Acou
 
 Area 2.09 m² against 1.85 m² inside the inner line (the published 2.07 m² is the panel's). A rib at 50° to the spine crosses both margins: 10 to 15 cm of length, the "8 cm" of the first reading.
 
-Everything else in the model already takes the outline for the rim's inner face: the built board is held along it (docs/real_board.md), the rim's wall and the lid stand outside it, and the Model page draws the inner rim under a board that goes on over it. So the line to draw is the inner one.
+Everything else in the model already takes the outline for the rim's inner face: the built board is held along it (docs/real_board.md), the rim's wall and the lid stand outside it, and the instrument view draws the inner rim under a board that goes on over it. So the line to draw is the inner one.
 
 ### Bridges, strings' points, ribs
 
@@ -253,7 +253,7 @@ By measure the outline as drawn is neutral on the real grands and 0.3 further fr
 
 ### Listening
 
-`out/ab_outline/index.html` (the `ecoute-contour` entry of `.claude/launch.json`): 23 keys from A0 to C8 through the close microphones at velocities 100 and 60 with the commercial D, and 20 keys up to C7 at the player's seat, lid off, with the real grand; the preset, the candidate and the candidate with `crown_freq` 28, one gain for the three. `out/keyboard/instruments/Board outline trial/` holds the three presets for the instrument's own list (`target/release/unsampled-piano --ui --presets out/keyboard`). The Model page draws whatever outline the preset has, with the inner rim under the board's margin outside it: no change of the interface was needed. The workspace's tests pass with the candidate in the place of the preset (316).
+`out/ab_outline/index.html` (the `ecoute-contour` entry of `.claude/launch.json`): 23 keys from A0 to C8 through the close microphones at velocities 100 and 60 with the commercial D, and 20 keys up to C7 at the player's seat, lid off, with the real grand; the preset, the candidate and the candidate with `crown_freq` 28, one gain for the three. `out/keyboard/instruments/Board outline trial/` holds the three presets for the instrument's own list (`target/release/unsampled-piano --ui --presets out/keyboard`). The instrument view draws whatever outline the preset has, with the inner rim under the board's margin outside it: no change of the interface was needed. The workspace's tests pass with the candidate in the place of the preset (316).
 
 ### In the preset (2026-11-15)
 

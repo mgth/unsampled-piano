@@ -1305,7 +1305,7 @@ const HELP: &[(&str, &str, &str)] = &[
          dampers stand in one straight line, except the two either side of the break between the \
          bass and the tenor, set forward to clear the iron frame's struts.",
         "On: the keys dodge_from to dodge_until rest dodge_by nearer the strike point than \
-         behind_strike. The Model page draws them there.",
+         behind_strike. The instrument view draws them there.",
     ),
     ("damper.dodge_from", "Lowest key whose damper is set forward.", "MIDI note; 39 is the 19th key."),
     ("damper.dodge_until", "Highest key whose damper is set forward.", "MIDI note; 42 is the 22nd key."),
@@ -1532,7 +1532,7 @@ const HELP: &[(&str, &str, &str)] = &[
         "frame.capo_bar",
         "In the treble of a grand the strings have no agraffes: they pass under a bar cast in the iron \
          frame, the capo bar, after bearing on short slanted bars in front of it, a few notes to each.",
-        "On: from capo_from up the Model page draws the capo bar, the bearing bars in groups of six \
+        "On: from capo_from up the instrument view draws the capo bar, the bearing bars in groups of six \
          unisons and their felts in place of the agraffes. The drawing; `duplex` makes the short lengths \
          in front of the bar sound.",
     ),

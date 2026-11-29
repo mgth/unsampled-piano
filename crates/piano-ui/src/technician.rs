@@ -145,7 +145,8 @@ impl TechView {
                 let path = t.key_path(note);
                 let v = table.at(note);
                 let mut pc = 100.0 * v;
-                ui.spacing_mut().slider_width = 240.0;
+                // The room left by the note, the value, the two resets.
+                ui.spacing_mut().slider_width = (width - 270.0).clamp(80.0, 240.0);
                 let r = ui.add(
                     egui::Slider::new(&mut pc, 100.0 * t.min..=100.0 * t.max)
                         .clamping(egui::SliderClamping::Edits)

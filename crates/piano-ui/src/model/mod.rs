@@ -90,9 +90,9 @@ pub struct ModelView {
     drag: Option<(usize, Mat4, Rect)>,
     /// The editor's handles as last drawn: name and place on the screen.
     pub(crate) handles_shown: Vec<(&'static str, egui::Pos2)>,
-    /// What goes beside the static or live view, or under it, as last
-    /// drawn.
-    pub(crate) side_shown: Option<Rect>,
+    /// The engine's state as the view last showed it (None: not live, or
+    /// a host that does not report it).
+    last_obs: Option<Observation>,
     /// A press on the live 3D view's keys under way (it plays them rather
     /// than turning the view), and the key it holds down.
     keying: bool,
@@ -205,7 +205,7 @@ impl Default for ModelView {
             board_counts: Later::default(),
             drag: None,
             handles_shown: Vec::new(),
-            side_shown: None,
+            last_obs: None,
             keying: false,
             playing: None,
             pedals: [false; 3],
@@ -566,19 +566,9 @@ impl ModelView {
         Err("The 3D view is not available in this host yet.".into())
     }
 
-    /// Draws the page; `lit` are the parts of the parameter pointed at.
-    /// Returns what its parameter rows did, and a page to open.
-    #[allow(clippy::too_many_arguments)]
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        control: &mut dyn PianoControl,
-        model: &PianoModel,
-        registry: &Registry,
-        values: &[Option<Value>],
-        key: Option<u8>,
-        lit: &[Part],
-    ) -> (Shown, Option<&'static str>) {
+    /// Draws the view, kept in sight beside every page; `lit` are the
+    /// parts of the parameter pointed at. Returns a page to open.
+    pub fn show(&mut self, ui: &mut Ui, control: &mut dyn PianoControl, model: &PianoModel, registry: &Registry, key: Option<u8>, lit: &[Part]) -> Option<&'static str> {
         let gpu = self.gpu_state();
         // Before the options, whose row can run wider than the page.
         let avail = ui.available_width();
@@ -657,91 +647,50 @@ impl ModelView {
             self.framed_vertical = layers.still().vertical;
         }
 
-        let mut shown = Shown::default();
         let mut open = None;
         match self.mode {
             Mode::Editor => {
-                // What the rows beside it need, as far as it can.
-                let plan_w = (avail - 440.0).clamp(280.0, 720.0);
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(plan_w);
-                        outline_buttons(ui, control, model);
-                        self.editor_plan(ui, control, model, registry, &layers.merged(), plan_w);
-                        if three_d {
-                            ui.add_space(6.0);
-                            open = self.view_3d(ui, &layers, plan_w, plan_w * 0.7, None).or(open);
-                        }
-                    });
-                    ui.add_space(12.0);
-                    ui.vertical(|ui| {
-                        shown = geometry_rows(ui, registry, values, control);
-                    });
-                });
+                // No wider than the room: the view scrolls down only, and
+                // a handle beyond its edge could not be reached.
+                let plan_w = avail.clamp(120.0, 720.0);
+                outline_buttons(ui, control, model);
+                self.editor_plan(ui, control, model, registry, &layers.merged(), plan_w);
+                if three_d {
+                    ui.add_space(6.0);
+                    open = self.view_3d(ui, &layers, plan_w, plan_w * 0.7, None).or(open);
+                }
             }
             Mode::Static | Mode::Live => {
-                // Live: the musician's controls beside the instrument
-                // playing, what it does now under them.
-                let live = self.mode == Mode::Live;
-                let side = if live { 340.0 } else { 300.0 };
-                // Down to a narrow view live: the help panel beside it must
-                // not send the controls away under it.
-                let beside = avail > side + if live { 240.0 } else { 400.0 };
-                // The gap, and the spacing on both sides of it.
-                let gap = 16.0 + 2.0 * ui.spacing().item_spacing.x;
-                let w = if beside { avail - side - gap } else { avail };
                 // Down to the bottom of the page as it shows (what lies
                 // above it measured from the page's top, not the screen's,
                 // so that scrolling does not grow it).
                 let above = ui.cursor().top() - ui.max_rect().top();
-                let h = (ui.clip_rect().height() - above - 8.0).max(320.0);
-                ui.horizontal_top(|ui| {
-                    let keys = (self.mode == Mode::Live).then_some(&mut *control);
-                    open = if three_d { self.view_3d(ui, &layers, w, h, keys) } else { self.plan(ui, &layers.merged(), w, h) };
-                    if beside {
-                        ui.add_space(16.0);
-                        let column = ui.vertical(|ui| {
-                            ui.set_width(side);
-                            ui.set_max_width(side);
-                            shown = self.side(ui, control, model, registry, values, obs.as_ref());
-                        });
-                        self.side_shown = Some(column.response.rect);
-                    }
-                });
-                if !beside {
-                    let under = ui.vertical(|ui| {
-                        shown = self.side(ui, control, model, registry, values, obs.as_ref());
-                    });
-                    self.side_shown = Some(under.response.rect);
-                }
+                let h = (ui.clip_rect().height() - above - 8.0).max(240.0);
+                let keys = (self.mode == Mode::Live).then_some(&mut *control);
+                open = if three_d { self.view_3d(ui, &layers, avail, h, keys) } else { self.plan(ui, &layers.merged(), avail, h) };
             }
         }
-        (shown, open)
+        self.last_obs = obs;
+        open
     }
 
-    /// What goes beside the static or live view or under it: the numbers,
-    /// or live the musician's controls (compact either way: under the view
-    /// the page is narrow) and the engine's state.
-    #[allow(clippy::too_many_arguments)]
-    fn side(
-        &mut self,
-        ui: &mut Ui,
-        control: &mut dyn PianoControl,
-        model: &PianoModel,
-        registry: &Registry,
-        values: &[Option<Value>],
-        obs: Option<&Observation>,
-    ) -> Shown {
-        if self.mode != Mode::Live {
-            numbers(ui, model, &mut self.board_counts);
-            return Shown::default();
+    /// The Model page, beside the view: the instrument in numbers, live
+    /// what the engine does now, in the editor the geometry's rows.
+    pub fn side(&mut self, ui: &mut Ui, control: &mut dyn PianoControl, model: &PianoModel, registry: &Registry, values: &[Option<Value>]) -> Shown {
+        match self.mode {
+            Mode::Static => {
+                numbers(ui, model, &mut self.board_counts);
+                Shown::default()
+            }
+            Mode::Live => {
+                live_numbers(ui, self.last_obs.as_ref(), model);
+                ui.add_space(10.0);
+                ui.separator();
+                numbers(ui, model, &mut self.board_counts);
+                Shown::default()
+            }
+            Mode::Editor => geometry_rows(ui, registry, values, control),
         }
-        ui.label(RichText::new("Simple").strong());
-        let shown = crate::simple::show(ui, registry, values, control, true);
-        ui.add_space(10.0);
-        ui.separator();
-        live_numbers(ui, obs, model);
-        shown
     }
 
     /// The scene's layers, each built again only when what it shows
@@ -1104,6 +1053,9 @@ fn outline_buttons(ui: &mut Ui, control: &mut dyn PianoControl, model: &PianoMod
 /// The editor's parameter rows (the geometry without handles too).
 fn geometry_rows(ui: &mut Ui, registry: &Registry, values: &[Option<Value>], control: &mut dyn PianoControl) -> Shown {
     let mut shown = Shown::default();
+    let model = control.model();
+    let listed = GEOMETRY.iter().flat_map(|g| g.1.iter()).filter_map(|path| registry.get(path));
+    crate::widgets::fit_sliders(ui, listed.map(|p| crate::widgets::label(p, &model).into_owned()));
     egui::Grid::new("model-geometry").num_columns(5).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
         for (group, path) in GEOMETRY.iter().flat_map(|(g, paths)| paths.iter().enumerate().map(move |(k, p)| ((k == 0).then_some(*g), p))) {
             if let Some(g) = group {

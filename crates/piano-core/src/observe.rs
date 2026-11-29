@@ -1,4 +1,4 @@
-//! What a playing engine shows of itself, for the interface's model page
+//! What a playing engine shows of itself, for the interface's live view
 //! ([`crate::Engine::observe`]): every key's state and string energy, the
 //! pedals, and the amplitude of the soundboard's lowest modes. Filled on
 //! the audio thread without allocating, read a few dozen times a second.

@@ -166,7 +166,7 @@ pub fn run(
         options,
         Box::new(move |cc| {
             let mut ui = ui;
-            // The Model page's 3D view paints through eframe's glow renderer.
+            // The instrument's 3D view paints through eframe's glow renderer.
             if cc.gl.is_some() {
                 ui.enable_gpu();
             }

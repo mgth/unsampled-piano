@@ -20,6 +20,18 @@ pub fn label<'a>(p: &'a Param, model: &PianoModel) -> std::borrow::Cow<'a, str> 
     }
 }
 
+/// What a parameter's row takes beside its name and its slider: the value's
+/// box, reset, live mark, MIDI button and the spacing between the columns.
+const ROW_REST: f32 = 180.0;
+
+/// Sets the sliders of the rows named `labels` as wide as the column leaves
+/// them after the longest name.
+pub(crate) fn fit_sliders(ui: &mut Ui, labels: impl Iterator<Item = String>) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let name_w = labels.map(|l| ui.painter().layout_no_wrap(l, font.clone(), egui::Color32::WHITE).size().x).fold(0.0, f32::max);
+    ui.spacing_mut().slider_width = (ui.available_width() - name_w - ROW_REST).clamp(60.0, 240.0);
+}
+
 /// One grid row: label, value, reset, kind. Edits go to `control` as a
 /// gesture (a drag is one begin/end pair; typed values are a whole one).
 /// Returns what the name and the value did (see [`Row`]).
@@ -185,8 +197,9 @@ pub struct Row {
 }
 
 /// The help of a parameter: where it acts, what it does on the piano, then
-/// how the model implements it.
-pub fn about(ui: &mut Ui, p: &Param, value: Option<Value>, model: &PianoModel, key: &mut Option<u8>) {
+/// how the model implements it. Its sketch is left out (`sketched` false)
+/// where the page already shows it.
+pub fn about(ui: &mut Ui, p: &Param, value: Option<Value>, model: &PianoModel, key: &mut Option<u8>, sketched: bool) {
     // Wrapped: a long name must not widen the panel, and the pages with it.
     ui.horizontal_wrapped(|ui| {
         kind_mark(ui, matches!(p.kind, Kind::Live(_)));
@@ -197,7 +210,7 @@ pub fn about(ui: &mut Ui, p: &Param, value: Option<Value>, model: &PianoModel, k
     let now = value.map_or("off in this model".into(), |v| format!("{}{unit}", show(v.as_f64())));
     ui.label(RichText::new(format!("{now} (default {}{unit})", show(p.default.as_f64()))).weak());
     ui.add_space(8.0);
-    if let Some((sketch, _)) = crate::sketches::locate(&p.path) {
+    if let Some((sketch, _)) = crate::sketches::locate(&p.path).filter(|_| sketched) {
         crate::sketches::draw(ui, sketch, model, &p.path, key, ui.available_width().min(440.0));
         ui.add_space(8.0);
     }
