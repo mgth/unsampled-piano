@@ -43,10 +43,11 @@ const VIEW_MIN_WIDTH: f32 = 260.0;
 const HELP_HEIGHT: f32 = 40.0;
 
 /// The least the help leaves the page above it, and the most of the column
-/// it takes; the most of the view's height the page's figures take under it.
+/// it takes; the share of its room, and the least height, the view keeps over
+/// the page's figures.
 const PAGE_MIN_HEIGHT: f32 = 200.0;
 const HELP_SHARE: f32 = 0.5;
-const FIGURES_SHARE: f32 = 0.45;
+const VIEW_SHARE: f32 = 0.45;
 const VIEW_MIN_HEIGHT: f32 = 300.0;
 /// The least a sketch narrows to so that a page's figures share a row.
 const SKETCH_MIN_WIDTH: f32 = 280.0;
@@ -577,7 +578,7 @@ impl PianoUi {
                 // The view's room first, the larger of its share and its
                 // least height; the figures have what is left.
                 let room = ui.available_height();
-                let view = (room * (1.0 - FIGURES_SHARE)).max(VIEW_MIN_HEIGHT).min(room);
+                let view = (room * VIEW_SHARE).max(VIEW_MIN_HEIGHT).min(room);
                 let height = self.figures_height.min(room - view);
                 let panel = egui::Panel::bottom("piano-figures").resizable(false).exact_size(height).frame(egui::Frame::NONE).show(ui, |ui| {
                     let area = egui::ScrollArea::vertical().id_salt("piano-figures").auto_shrink(false).min_scrolled_height(0.0).show(ui, |ui| {
