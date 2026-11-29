@@ -29,7 +29,7 @@ use crate::sources::{note_name, Source, HIGH, LAYERS, LOW};
 use piano_core::params::{PianoModel, Technician};
 use piano_core::Quality;
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -298,13 +298,16 @@ struct Objective {
 }
 
 impl Objective {
-    fn new(target: Target, model: &Meas, reference: &Meas, layers: &[u8]) -> Self {
+    /// `reference` holds every recording of each layer, the trends are read
+    /// on them all; the keys and layers of `shared` (a recording another
+    /// layer holds too) give no row, so that a note counts once in the cost.
+    fn new(target: Target, model: &Meas, reference: &Meas, layers: &[u8], shared: &HashSet<(u8, u8)>) -> Self {
         let mt = trends(model, layers);
         let rt = trends(reference, layers);
         let mut rows = vec![Vec::new(); N];
         for (i, r) in rows.iter_mut().enumerate() {
             let k = midi(i);
-            for &l in layers {
+            for &l in layers.iter().filter(|&&l| !shared.contains(&(k, l))) {
                 for m in 0..NM {
                     let (Some(_), Some(&model_trend)) = (model.get(&(k, l)).and_then(|v| v[m]), mt[&(l, m)].get(&k)) else { continue };
                     let offset = match target {
@@ -753,15 +756,20 @@ fn rms(v: &[f64]) -> f64 {
     if v.is_empty() { 0.0 } else { (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt() }
 }
 
+/// (key, layer) pairs.
+type Keys = HashSet<(u8, u8)>;
+
 /// The reference's layers to fit: those asked (or mf and ff), that it
-/// recorded; and its recordings at them, a recording that two layers share
-/// at a key (equal measures: Splendid's pp and mf are the same files)
-/// counted once there, in the louder layer. A layer left with no key of its
-/// own is not fitted (nor rendered).
-fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, Results), String> {
+/// recorded; its recordings at them, all of them (each layer's trend is read
+/// on its own keys, whatever other layers are asked); and the keys and
+/// layers whose recording a louder layer holds too (equal measures:
+/// Splendid's pp and mf are the same files), which give no row in the cost:
+/// a note counts once. A layer left with no row of its own is not fitted
+/// (nor rendered).
+fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, Results, Keys), String> {
     let lname = |l: u8| LAYERS.iter().find(|x| x.0 == l).map_or("?", |x| x.1);
     let Some(r) = reference else {
-        return Ok((if asked.is_empty() { vec![8, 13] } else { asked.to_vec() }, Results::new()));
+        return Ok((if asked.is_empty() { vec![8, 13] } else { asked.to_vec() }, Results::new(), HashSet::new()));
     };
     let has = |l: u8| r.keys().any(|k| k.1 == l);
     let mut layers: Vec<u8> = if asked.is_empty() {
@@ -774,18 +782,19 @@ fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, 
     };
     layers.sort();
     layers.dedup();
-    let mut kept: Results = r.iter().filter(|(k, _)| layers.contains(&k.1)).map(|(k, a)| (*k, a.clone())).collect();
+    let all: Results = r.iter().filter(|(k, _)| layers.contains(&k.1)).map(|(k, a)| (*k, a.clone())).collect();
+    let mut shared = HashSet::new();
     for (n, &l) in layers.iter().enumerate() {
         let mut dropped = Vec::new();
         for k in LOW..=HIGH {
-            let Some(a) = kept.get(&(k, l)) else { continue };
-            if let Some(&o) = layers[n + 1..].iter().find(|&&o| kept.get(&(k, o)).is_some_and(|b| b.values == a.values)) {
+            let Some(a) = all.get(&(k, l)) else { continue };
+            if let Some(&o) = layers[n + 1..].iter().find(|&&o| all.get(&(k, o)).is_some_and(|b| b.values == a.values)) {
                 dropped.push((k, o));
             }
         }
         if let Some(&(_, o)) = dropped.first() {
             eprintln!(
-                "retouch: the reference's {} and {} are the same recording at {} key{}: fitted once there, as {}",
+                "retouch: the reference's {} and {} are the same recording at {} key{}: counted once there, as {}",
                 lname(l),
                 lname(o),
                 dropped.len(),
@@ -793,15 +802,14 @@ fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, 
                 lname(o)
             );
         }
-        for (k, _) in dropped {
-            kept.remove(&(k, l));
-        }
+        shared.extend(dropped.into_iter().map(|(k, _)| (k, l)));
     }
-    layers.retain(|&l| kept.keys().any(|k| k.1 == l));
+    layers.retain(|&l| all.keys().any(|k| k.1 == l && !shared.contains(k)));
     if layers.is_empty() {
         return Err("the reference has none of the layers to fit (mf, ff)".into());
     }
-    Ok((layers, kept))
+    let all = all.into_iter().filter(|(k, _)| layers.contains(&k.1)).collect();
+    Ok((layers, all, shared))
 }
 
 /// The `[technician]` section of a preset, written by [`KeyTable`]'s own
@@ -1050,13 +1058,57 @@ impl Outputs {
         if let Some(p) = input {
             let p = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
             for f in [&o.fragment, &o.preset, &o.report_json, &o.report_md, &o.isolation] {
-                if *f == p || f.canonicalize().is_ok_and(|g| g == p) {
+                if *f == p || f.canonicalize().is_ok_and(|g| g == p) || same_file(f, &p) {
                     return Err(format!("--retouch-out: {} would overwrite the input preset; choose another folder", f.display()));
                 }
             }
         }
         Ok(o)
     }
+}
+
+/// Two paths naming one file: a hard link (same device and inode) as well
+/// as a symbolic one.
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (a, b);
+    false
+}
+
+/// Writes the files, each to a new temporary file beside it then renamed
+/// over it: an existing file is never truncated in place, so a file another
+/// path links to (the input preset through a hard link) keeps its text. All
+/// are written before any is renamed; on a failure the temporaries go.
+fn write_all(files: &[(&Path, &[u8])]) -> Result<(), String> {
+    let tmp = |p: &Path| {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("out");
+        p.with_file_name(format!(".{name}.{}.part", std::process::id()))
+    };
+    let mut written: Vec<PathBuf> = Vec::new();
+    let result = (|| {
+        for (p, bytes) in files {
+            let t = tmp(p);
+            written.push(t.clone());
+            std::fs::write(&t, bytes).map_err(|e| format!("{}: {e}", t.display()))?;
+        }
+        for (p, _) in files {
+            std::fs::rename(tmp(p), p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for t in &written {
+            let _ = std::fs::remove_file(t);
+        }
+    }
+    result
 }
 
 /// The paths where two models differ, as their presets would write them
@@ -1200,7 +1252,7 @@ pub fn run(
         cache.lock().unwrap().save();
         Some(r)
     };
-    let (layers, recorded) = choose_layers(reference.as_ref(), &opts.layers)?;
+    let (layers, recorded, shared) = choose_layers(reference.as_ref(), &opts.layers)?;
     let lnames: Vec<&str> = layers.iter().filter_map(|&l| LAYERS.iter().find(|x| x.0 == l).map(|x| x.1)).collect();
     let ref_meas: Meas = recorded.iter().map(|(k, a)| (*k, scaled(a))).collect();
     let mut x: Values = [[0.0; N]; 4];
@@ -1215,7 +1267,7 @@ pub fn run(
     eprintln!("retouch: {} ({}), layers {}, tables {}, smoothness {}", opts.reference, opts.target.name(), lnames.join(", "), opts.tables.iter().map(|t| t.name()).collect::<Vec<_>>().join(", "), opts.smooth);
     let all: Vec<u8> = (LOW..=HIGH).collect();
     let base = bench.measure(&x, &all, "the model as it is, every key");
-    let obj = Objective::new(opts.target, &base, &ref_meas, &layers);
+    let obj = Objective::new(opts.target, &base, &ref_meas, &layers, &shared);
     let fitted: Vec<bool> = (0..N).map(|i| obj.fitted(i)).collect();
     let n_fit = fitted.iter().filter(|&&f| f).count();
     if n_fit == 0 {
@@ -1225,7 +1277,7 @@ pub fn run(
     eprintln!("retouch: {n_fit} keys fitted, cost {first:.0}");
     if opts.isolation {
         let iso = isolation(&mut bench, &x, &obj, &free);
-        std::fs::write(&files.isolation, serde_json::to_string_pretty(&iso)?)?;
+        write_all(&[(&files.isolation, serde_json::to_string_pretty(&iso)?.as_bytes())])?;
         eprintln!("retouch: isolation check written to {} ({:.0} s)", files.isolation.display(), start.elapsed().as_secs_f64());
         return Ok(());
     }
@@ -1376,10 +1428,12 @@ pub fn run(
     let _ = writeln!(md, "\n## Keys that could not be improved\n\n{}", if worse.is_empty() { "None.".to_string() } else { worse.join(", ") });
     let _ = writeln!(md, "\nFiles: `{FRAGMENT}` (the `[technician]` section alone), `{RETOUCHED}` (the input preset with it, every other line kept), `report.json` (every key's values, costs and measures).");
     // Everything checked: the files, together.
-    std::fs::write(&files.fragment, &section)?;
-    std::fs::write(&files.preset, &full)?;
-    std::fs::write(&files.report_json, report_json)?;
-    std::fs::write(&files.report_md, md)?;
+    write_all(&[
+        (&files.fragment, section.as_bytes()),
+        (&files.preset, full.as_bytes()),
+        (&files.report_json, report_json.as_bytes()),
+        (&files.report_md, md.as_bytes()),
+    ])?;
     eprintln!("retouch: written to {}", opts.out.display());
     Ok(())
 }
@@ -1511,7 +1565,7 @@ mod tests {
                 reference.insert((k, l), [Some(-3.0); NM]);
             }
         }
-        let obj = Objective::new(Target::Match, &model, &reference, &[8, 13]);
+        let obj = Objective::new(Target::Match, &model, &reference, &[8, 13], &HashSet::new());
         assert!((0..N).all(|i| obj.fitted(i)));
         assert!(obj.total(&model).abs() < 1e-12);
         // A measure the model loses counts at the clip.
@@ -1520,9 +1574,9 @@ mod tests {
         assert!((obj.cost(idx(60), &lost) - CLIP * CLIP).abs() < 1e-12);
         // Keys the reference lacks have no rows; with `even` they do.
         reference.retain(|k, _| k.0 % 3 == 0);
-        let obj = Objective::new(Target::Match, &model, &reference, &[8, 13]);
+        let obj = Objective::new(Target::Match, &model, &reference, &[8, 13], &HashSet::new());
         assert!(!obj.fitted(idx(61)) && obj.fitted(idx(60)));
-        assert!((0..N).all(|i| Objective::new(Target::Even, &model, &Meas::new(), &[8, 13]).fitted(i)));
+        assert!((0..N).all(|i| Objective::new(Target::Even, &model, &Meas::new(), &[8, 13], &HashSet::new()).fitted(i)));
     }
 
     #[test]
@@ -1580,9 +1634,10 @@ mod tests {
             r.insert((k, 13), recording(1.0));
         }
         assert_eq!(choose_layers(Some(&r), &[]).unwrap().0, vec![8, 13]);
-        let (layers, kept) = choose_layers(Some(&r), &[4, 8, 13]).unwrap();
+        let (layers, kept, shared) = choose_layers(Some(&r), &[4, 8, 13]).unwrap();
         assert_eq!(layers, vec![8, 13]);
         assert!(!kept.keys().any(|k| k.1 == 4));
+        assert!(shared.contains(&(40, 4)) && shared.contains(&(60, 4)));
         assert!(choose_layers(Some(&r), &[4]).is_ok());
         r.retain(|k, _| k.1 != 13);
         assert_eq!(choose_layers(Some(&r), &[]).unwrap().0, vec![8]);
@@ -1597,11 +1652,41 @@ mod tests {
         r.insert((61, 8), recording(6.0));
         r.insert((60, 13), recording(5.0));
         r.insert((62, 13), recording(7.0));
-        let (layers, kept) = choose_layers(Some(&r), &[]).unwrap();
+        let (layers, kept, shared) = choose_layers(Some(&r), &[]).unwrap();
         assert_eq!(layers, vec![8, 13]);
-        let mut keys: Vec<(u8, u8)> = kept.keys().copied().collect();
-        keys.sort();
-        assert_eq!(keys, vec![(60, 13), (61, 8), (62, 13)]);
+        assert_eq!(kept.len(), 4);
+        assert_eq!(shared, HashSet::from([(60, 8)]));
+    }
+
+    #[test]
+    fn a_key_s_target_does_not_depend_on_the_other_layers_asked() {
+        // The review's case: B3 and C#4 the same recording in mf and ff, C4
+        // in mf only, D4 in ff only. C4's mf target is read on its mf
+        // neighbours, with or without ff.
+        let mut r = Results::new();
+        for (k, v) in [(59u8, 2.0), (61, 3.0)] {
+            r.insert((k, 8), recording(v));
+            r.insert((k, 13), recording(v));
+        }
+        r.insert((60, 8), recording(9.0));
+        r.insert((62, 13), recording(5.0));
+        let model: Meas = (LOW..=HIGH).flat_map(|k| [8u8, 13].map(|l| ((k, l), [Some(1.0); NM]))).collect();
+        let objective = |asked: &[u8]| {
+            let (layers, rec, shared) = choose_layers(Some(&r), asked).unwrap();
+            let reference: Meas = rec.iter().map(|(k, a)| (*k, scaled(a))).collect();
+            (layers.clone(), Objective::new(Target::Match, &model, &reference, &layers, &shared))
+        };
+        let (l1, alone) = objective(&[8]);
+        let (l2, both) = objective(&[8, 13]);
+        assert_eq!((l1, l2), (vec![8], vec![8, 13]));
+        let c4 = |o: &Objective| o.rows[idx(60)].iter().filter(|r| r.layer == 8).map(|r| (r.m, r.aim())).collect::<Vec<_>>();
+        assert!(!c4(&alone).is_empty());
+        assert_eq!(c4(&alone), c4(&both));
+        // The shared notes count once: in ff, not in mf, when both are asked.
+        for k in [59u8, 61] {
+            assert!(both.rows[idx(k)].iter().all(|r| r.layer == 13), "{}", note_name(k));
+            assert!(alone.rows[idx(k)].iter().all(|r| r.layer == 8));
+        }
     }
 
     #[test]
@@ -1654,7 +1739,7 @@ mod tests {
         let mut bench = Synthetic { layers: vec![8, 13], free: free.clone(), leak };
         let all: Vec<u8> = (LOW..=HIGH).collect();
         let base = bench.measure(x, &all, "");
-        let mut obj = Objective::new(Target::Even, &base, &Meas::new(), &[8, 13]);
+        let mut obj = Objective::new(Target::Even, &base, &Meas::new(), &[8, 13], &HashSet::new());
         for (i, r) in obj.rows.iter_mut().enumerate() {
             if !fitted_keys.contains(&midi(i)) {
                 r.clear();
@@ -1753,6 +1838,37 @@ mod tests {
         let o = Outputs::new(&out, Some(&input)).unwrap();
         assert_ne!(o.fragment, o.preset);
         assert_eq!(std::fs::read_to_string(&input).unwrap(), "[tuning]\na4 = 442.0\n");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_to_the_input_is_refused_and_never_written_through() {
+        // The review's case: the output folder's technician.toml is a hard
+        // link to the input preset.
+        let d = scratch("links");
+        let input = d.join("concert.toml");
+        std::fs::write(&input, "[tuning]\na4 = 442.0\n").unwrap();
+        let out = d.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::hard_link(&input, out.join(FRAGMENT)).unwrap();
+        let err = Outputs::new(&out, Some(&input)).err().expect("refused");
+        assert!(err.contains("overwrite the input"), "{err}");
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), "[tuning]\na4 = 442.0\n");
+        // Writing over a file that a third path links to: replaced as a
+        // directory entry, the other file untouched, no temporary left.
+        let third = d.join("third.toml");
+        std::fs::write(&third, "kept\n").unwrap();
+        let target = out.join("report.md");
+        std::fs::hard_link(&third, &target).unwrap();
+        write_all(&[(&target, b"new\n"), (&out.join("report.json"), b"{}")]).unwrap();
+        assert_eq!(std::fs::read_to_string(&third).unwrap(), "kept\n");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+        assert!(std::fs::read_dir(&out).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".part")));
+        // A failure (a folder that does not exist) leaves no temporary.
+        let missing = d.join("nowhere").join("x.toml");
+        assert!(write_all(&[(&out.join("a.json"), b"1"), (&missing, b"2")]).is_err());
+        assert!(std::fs::read_dir(&out).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".part")));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
