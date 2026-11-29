@@ -366,3 +366,54 @@ Partial 1 at the microphones (close, or Plath's dummy head), ff, mean over D#7, 
 | BiVib | −10 | 29 to 50 |
 
 Where it is heard the model stands among the real grands. Narrower treble unisons were tried before and lost the top's attack at 2–4 kHz and its envelope at 0.3 s (docs/treble_tail.md): nothing changed.
+
+## The treble's hole and the board's edge (2026-11-29)
+
+Listening report (2026-11-28): "from B4 to C6 the keys seem less powerful than the others, shorter and set back; D6 and E7 hurt the ears a little."
+
+**Measured.** The 88 keys of the Concert grand at three velocities, against five references measured the same way (Plath's grand, BiVib's, Helgesson's, Liang's Disklavier, the commercial D); the attack's level over its first 100 ms, A-weighted, re each piano's own C3–C5:
+
+| | preset before | references |
+|---|---|---|
+| F#5–C6 | −6.4 dB | −3 to +6 |
+| C#6–D#6 | +8.0 | 0 to +7 |
+| F6–F#6 | −6.0 | 0 to +6 |
+| jump from key to key, C4–C7 (rms) | 4.5 | 1.9 to 4.2 |
+
+It is the fundamental that is short: partial 2 against partial 1 stands where the references' does.
+
+**What it was.** Tuning the piano a semitone up or down moves the hole with the frequency, not with the key, and the strings' own modes are even from key to key: it is the board. Not a general hole of the board either: averaged over the bridge points of thirty keys its level is flat within 4 dB from 370 Hz to 3 kHz. On a map of bridge point against frequency (`examples/key_levels`, `MATRIX=total`), each bridge point from E5 to C6 has a dip of 10 to 14 dB at its own key's frequency, and none elsewhere. Three things make it together, and taking any one away removes it:
+
+- the edge on its ledge's spring (`clamped` off, `edge_spring` 1500), which at 1 kHz is all but hinged;
+- the ribs' feathered ends (`rib_feather`, 15 cm): the treble bridge runs over them;
+- the strings' grip on the bridge's top (`strings_grip`).
+
+Microphones, room, case, frame, rim, capo bar, limiter and the engine's shortcuts are not in it.
+
+**The edge, clamped again.** Of the three the edge is the one that is fitted and not measured (1500 N·m/rad per metre, 2026-11-17 above, set on the low resonances); a board is glued on 3 to 5 cm of ledge, and a joint of that width on a rim of that section is two orders of magnitude stiffer than the board's own D·k at 1 kHz. Clamped: F#5–C6 at +0.7 dB, C#6–D#6 at +4.2, jumps of 3.1 dB rms, and C#6–B6 fall by 20 dB in 0.23 s (0.57 before, the references 0.24). The reason for the spring on 2026-11-17, G#6–D#7 loud at the attack, does not show here: −0.3 dB (the references +1.4), their first 10 dB in 0.07 s (0.08 before, the references 0.10).
+
+**The low resonances.** Clamped they stand 8 to 10 % high (84, 110, 153 Hz strung; measured 74, 98, 136). What was tried, the edge clamped:
+
+| | in the rim | strung | from E5 up |
+|---|---|---|---|
+| measured (Plath 2019) | 56, 80, 114 | 74, 98, 136 | |
+| crown 25 Hz | | 79, 106, 150 | as clamped |
+| panel's edge 5 mm, crown 20 Hz | 51, 79, 116 | 75, 101, 142 | F#6 +11 dB, C#6 −8 |
+| spruce × 0.8, pins 1 to 4 MN/m, crown 32 Hz | 55, 80, 116 | 77, 99, 135 | the hole is back: E5 −7 dB, A5 −7 to −13 |
+| no grip, crown 30 Hz | 63, 89, 128 at crown 40 | 77, 101, 135 | no hole |
+| **pins 1 MN/m, crown 21 Hz: the preset** | 53, 82, 123 | 76, 101, 141 | no hole |
+
+Without the grip the strung resonances fall in place, and it was the variant preferred at the keyboard. It is not kept: strings do not slide freely over a bridge, and it matches the strung board through two errors that cancel (the board in its rim 10 % high, the third resonance raised by 10 Hz when strung against 22 measured).
+
+**The pins give** (`soundboard.structure.grip_pin_stiffness`, N/m per string, 0: rigid, every other preset bit for bit as before). A string bears on two pins driven into the cap, which bend and bed into the wood before the steel stretches: a stiffness in series with the string's E·A·(1/L + 1/l). A steel pin 2 mm across standing 6 to 8 mm out bends at 3·E·I/l³ ≈ 1 to 2 MN/m; two pins and the wood under them, 1 to 4 MN/m. An estimate, not a measurement. It takes most of the grip away where the strings are short and stiff and little in the bass. The preset takes 1 MN/m, the low end, and 21 Hz of crown, fitted again on the six measured resonances: 4.5 % rms off them (the preset before, about 3 %); the third resonance is the one left high, 4 % strung and 8 % in the rim.
+
+Attack against the preset before, same measure: F#5–C6 −0.9 dB (−6.5), C#6–D#6 −1.2 (+7.9), E6–F#6 −1.4 (−3.4), jumps 3.4 dB rms; the bass within 0.2 dB.
+
+**Left.**
+- B5–C#6 stay 4 to 7 dB under the references' median in every variant, and G#5 and C6 5 dB under their neighbours in this one.
+- Any change to the board deals each key's level out again by about ±4 dB (twenty-five variants: panel thickness, grain angle, feather, bridge width, softer spruce). Two keys cannot be set right this way without moving their neighbours: what a technician evens out key by key is in docs/technician.md.
+- A#4–D#5 fall by 20 dB in 0.36 s against 0.60 for the references, with a fundamental that holds 1 to 3 s: not the board's edge, not looked into.
+- C7–A7: the level at 0.5–1.5 s is some 15 dB over the references', and the peaks of E7–A#7 at velocity 115 5 to 10 dB over. Not touched.
+- The clamped board in its rim is still some 10 % stiff. Softer spruce sets the resonances right and brings the hole back; the cause is not found.
+
+Tools: `crates/piano-host/examples/key_levels.rs` (each key's fundamental from its bridge point to the stereo mix, without rendering; `BANDS=1`, `MATRIX=total|direct|case|y`) and `key_partials.rs`. A board built with `Soundboard::new` alone misses the strings' hold and grip: `PianoModel::board` is the engine's.

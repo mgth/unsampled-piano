@@ -145,11 +145,82 @@ impl Default for Registry {
     }
 }
 
+/// One of the technician's per-key tables ([`piano_core::params::Technician`]):
+/// a deviation from the keyboard's law, 0 the law, +0.1 ten per cent more.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeyTable {
+    /// Its field ("voicing"), the path of its help (`technician.voicing`).
+    pub name: &'static str,
+    pub label: &'static str,
+    /// What the deviation multiplies.
+    pub acts_on: &'static str,
+    /// A technician's plausible range (the interface's slider).
+    pub min: f64,
+    pub max: f64,
+}
+
+impl KeyTable {
+    /// "technician.voicing".
+    pub fn path(&self) -> String {
+        format!("technician.{}", self.name)
+    }
+
+    /// The path of one key's value: "technician.voicing[60]", the index
+    /// being the MIDI note (21–108), not a position in the preset's list
+    /// of pairs. Read and written by [`get`] and [`set`] like any other
+    /// path (it needs the instrument rebuilt), though not in the
+    /// [`Registry`]: 88 values per table would flood the pages, MIDI
+    /// learn and the hosts' automation.
+    pub fn key_path(&self, note: u8) -> String {
+        format!("technician.{}[{note}]", self.name)
+    }
+
+    pub fn table<'a>(&self, model: &'a PianoModel) -> &'a piano_core::params::KeyTable {
+        let t = &model.technician;
+        match self.name {
+            "voicing" => &t.voicing,
+            "unison" => &t.unison,
+            "strike" => &t.strike,
+            _ => &t.blow,
+        }
+    }
+
+    pub fn table_mut<'a>(&self, model: &'a mut PianoModel) -> &'a mut piano_core::params::KeyTable {
+        let t = &mut model.technician;
+        match self.name {
+            "voicing" => &mut t.voicing,
+            "unison" => &mut t.unison,
+            "strike" => &mut t.strike,
+            _ => &mut t.blow,
+        }
+    }
+}
+
+/// The technician's tables, in the order a technician works: the action's
+/// regulation, the strike point, the voicing, the unisons.
+pub const KEY_TABLES: &[KeyTable] = &[
+    KeyTable { name: "blow", label: "Regulation (hammer speed)", acts_on: "the hammer's speed for the same blow", min: -0.15, max: 0.15 },
+    KeyTable { name: "strike", label: "Strike point", acts_on: "the strike point's share of the length", min: -0.15, max: 0.15 },
+    KeyTable { name: "voicing", label: "Voicing (felt hardness)", acts_on: "the felt's hardness", min: -0.5, max: 1.0 },
+    KeyTable { name: "unison", label: "Unison width", acts_on: "the detuning of the key's strings", min: -1.0, max: 2.0 },
+];
+
+/// "technician.voicing[60]" → (its table, MIDI note 60), on the keyboard.
+pub fn key_entry(path: &str) -> Option<(&'static KeyTable, u8)> {
+    let (name, note) = path.strip_prefix("technician.")?.strip_suffix(']')?.split_once('[')?;
+    let table = KEY_TABLES.iter().find(|t| t.name == name)?;
+    let note: u8 = note.parse().ok()?;
+    (21..=108).contains(&note).then_some((table, note))
+}
+
 /// Value of a parameter in `model`; None if the path does not exist there
 /// (unknown, or under a section the model disables, like a `None` soundboard).
 pub fn get(model: &PianoModel, path: &str) -> Option<Value> {
     if let Some(p) = LiveParam::from_path(path) {
         return Some(Value::Float(p.get(model)));
+    }
+    if let Some((t, note)) = key_entry(path) {
+        return Some(Value::Float(t.table(model).at(note)));
     }
     let tree = to_toml(model);
     leaf(lookup(&tree, &parse(path)?)?)
@@ -161,6 +232,15 @@ pub fn set(model: &PianoModel, path: &str, value: Value) -> Result<PianoModel, S
     if let Some(p) = LiveParam::from_path(path) {
         let mut m = *model;
         p.set(&mut m, value.as_f64());
+        return Ok(m);
+    }
+    if let Some((t, note)) = key_entry(path) {
+        let v = value.as_f64();
+        if !piano_core::params::KeyTable::holds(v) {
+            return Err(format!("{path}: {v} is not a value the table can hold"));
+        }
+        let mut m = *model;
+        t.table_mut(&mut m).set(note, v);
         return Ok(m);
     }
     let mut tree = to_toml(model);
@@ -315,6 +395,32 @@ mod tests {
         assert_eq!(at(&reg, &model), Some(Value::Float(0.0)));
         let m = set(&model, "soundboard.mics[4].gain_db", Value::Float(1.0)).unwrap();
         assert_eq!(get(&m, "soundboard.mics[4].gain_db"), Some(Value::Float(1.0)));
+    }
+
+    /// A key of a technician's table reads and writes by its MIDI note, the
+    /// others staying at the law; the registry does not list them.
+    #[test]
+    fn the_technicians_keys_read_and_write() {
+        let m = PianoModel::default();
+        for t in KEY_TABLES {
+            assert!(help(&t.path()).is_some(), "{}", t.name);
+            assert!(t.min < 0.0 && t.max > 0.0, "{}", t.name);
+            let path = t.key_path(60);
+            assert_eq!(key_entry(&path).map(|(k, n)| (k.name, n)), Some((t.name, 60)));
+            assert_eq!(get(&m, &path), Some(Value::Float(0.0)));
+            let e = set(&m, &path, Value::Float(0.125)).unwrap();
+            assert_eq!(get(&e, &path), Some(Value::Float(0.125)));
+            assert_eq!(t.table(&e).at(60), 0.125);
+            assert_eq!(t.table(&e).at(61), 0.0);
+            assert!(KEY_TABLES.iter().filter(|o| o.name != t.name).all(|o| o.table(&e).is_flat()));
+            assert!(set(&m, &t.key_path(20), Value::Float(0.1)).is_err());
+            assert!(set(&m, &t.key_path(109), Value::Float(0.1)).is_err());
+        }
+        let reg = Registry::new();
+        assert!(reg.params().iter().all(|p| !p.path.starts_with("technician.")));
+        // Keys set in a model do not show as parameters.
+        let e = set(&m, "technician.blow[30]", Value::Float(0.05)).unwrap();
+        assert_eq!(reg.read(&e), reg.read(&m));
     }
 
     #[test]

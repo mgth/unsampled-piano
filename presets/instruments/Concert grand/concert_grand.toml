@@ -234,8 +234,10 @@ bass_bridge = [[0.5765, 0.562], [0.8707, 0.753]]
 rho_h = 14.7
 # The flat board's first modes are 33, 52, 78, 89 Hz, 31, 49, 74, 85 Hz under the air;
 # a real 2.74 m board's, unstrung, 49, 67, 89, 112 Hz (Conklin 1996). 40 Hz of crown
-# gives 49, 62, 83, 94 Hz.
-crown_freq = 40.0
+# gave 49, 62, 83, 94 Hz with the edge on its ledge's spring. Clamped (below), the
+# value is fitted again on the six resonances measured on a concert grand, in its rim
+# and strung (Plath 2019): 21 Hz. Fitted, not measured.
+crown_freq = 21.0
 # What the board radiates comes back off the rim, the frame and the lid.
 case_field = true
 # That field fills the box of the case and the lid as it would a small room, over
@@ -290,12 +292,18 @@ below = 6000.0
 # from 56, 80, 114 to 74, 98, 136 (Plath 2019; docs/bass_gaps.md, docs/outline.md).
 strings = true
 strings_grip = true
-# The board's edge glued on the rim's ledge, which lets it turn a little: a spring
-# of 1500 N·m/rad per metre of edge, fitted on those resonances. Clamped all round,
-# the board moved two to three times too much under the bridge from C7 to G7: G#6
-# to D#7 came in 5 dB loud and died away too fast in their first tenth of a second
-# (docs/steinway_d_gaps.md, "The board's edge").
-clamped = false
+# The pins the strings bear on give before the steel stretches: 1 MN/m per string,
+# the low end of an estimate (a 2 mm pin standing 6 to 8 mm out of the cap, two pins
+# and the wood under them: 1 to 4 MN/m), not a measurement. With the clamped edge and
+# 21 Hz of crown: 53, 82, 123 Hz in the rim and 76, 101, 141 Hz strung.
+grip_pin_stiffness = 1e6
+# The board's edge glued on 3 to 5 cm of the rim's ledge: clamped. A ledge that let
+# it turn (a spring of 1500 N·m/rad per metre, fitted on the low resonances, all but
+# hinged at 1 kHz) left each bridge point from E5 to C6 a 10 to 14 dB dip at its own
+# key's frequency, with the ribs' feathered ends and the strings' grip beside it:
+# F#5 to C6 came in 6 dB under their neighbours and C#6 to D#6 8 dB over
+# (docs/steinway_d_gaps.md, "The treble's hole and the board's edge").
+clamped = true
 edge_spring = 1500.0
 # The D's 17 ribs from its dimensioned drawing (Boutillon, Ege & Paulello 2012,
 # figure 2; tools/steinway_d_ribs.py): from rim to rim at 51.2° to the spine, as the

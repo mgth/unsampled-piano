@@ -10,6 +10,7 @@ pub mod sections;
 pub mod shot;
 mod simple;
 mod sketches;
+mod technician;
 mod widgets;
 mod wheel;
 
@@ -69,6 +70,7 @@ pub struct PianoUi {
     wheel_shown: Option<egui::Rect>,
     mics: mics::MicView,
     model: model::ModelView,
+    tech: technician::TechView,
     /// Parameter under the pointer (registry index), lighting its part in
     /// the page's sketch on the next frame.
     hovered: Option<usize>,
@@ -162,6 +164,7 @@ impl PianoUi {
             wheel_shown: None,
             mics: mics::MicView::default(),
             model: model::ModelView::default(),
+            tech: technician::TechView::default(),
             hovered: None,
             key: None,
             presets,
@@ -426,7 +429,7 @@ impl PianoUi {
             }
             ui.add_space(6.0);
             for (i, s) in SECTIONS.iter().enumerate() {
-                if !self.section.contains(&i) {
+                if !self.section.contains(&i) && s.view != View::Technician {
                     continue;
                 }
                 if ui.selectable_label(self.page == i && self.search.is_empty(), s.title).clicked() {
@@ -469,6 +472,9 @@ impl PianoUi {
                     let width = ui.available_width();
                     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).layout(*ui.layout()));
                     match self.about {
+                        _ if self.tech.about.is_some() => {
+                            technician::about(&mut inner, self.tech.about.unwrap_or_default(), &model, self.key);
+                        }
                         Some(i) => {
                             let p = &self.registry.params()[i];
                             widgets::about(&mut inner, p, piano_params::get(&model, &p.path), &model, &mut self.key);
@@ -483,6 +489,7 @@ impl PianoUi {
             self.help_shown = Some(panel.response.rect);
         }
 
+        let (about, tech_about) = (self.about, self.tech.about);
         egui::CentralPanel::default().show(ui, |ui| {
             // A scope of its own: the help panel opening beside it must not
             // shift its widgets' ids (a slider being dragged would let go).
@@ -500,6 +507,13 @@ impl PianoUi {
                 });
             });
         });
+        // The help last asked for, a parameter's or a table's, is shown.
+        if self.about != about {
+            self.tech.about = None;
+        } else if self.tech.about != tech_about && self.tech.about.is_some() {
+            self.about = None;
+        }
+        self.tech.end_frame(control);
     }
 
     fn page(&mut self, ui: &mut Ui, control: &mut dyn PianoControl, model: &PianoModel) {
@@ -529,6 +543,11 @@ impl PianoUi {
                     self.about = shown.touched;
                 }
                 self.hovered = shown.hovered;
+                return;
+            }
+            if s.view == View::Technician {
+                self.tech.show(ui, control, model, &mut self.key);
+                self.hovered = None;
                 return;
             }
             if s.view == View::Mics {

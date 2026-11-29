@@ -931,6 +931,55 @@ const HELP: &[(&str, &str, &str)] = &[
          section from the string's inharmonicity (docs/bass_gaps.md).",
     ),
     (
+        "technician.voicing",
+        "Voicing, key by key: how hard this key's hammer felt is beside the law of the whole \
+         keyboard. A technician needles a hammer that stands out to soften it, and files or \
+         hardens one that sounds dull. Harder: brighter and a little louder; softer: rounder. \
+         0 is the law, +0.2 a felt 20 % harder.",
+        "The felt's stiffness Q0 of that key × (1 + v), after `hardness` and its slopes; the inner \
+         felt keeps its own. Needling and hardening move a hammer by tens of per cent: −0.5 to \
+         +1 is a technician's range. In the preset: pairs of MIDI note and value, for the keys \
+         that are set.",
+    ),
+    (
+        "technician.unison",
+        "The tuning of this key's unison beside the law: how far apart its two or three strings \
+         are tuned. A tuner sets each unison by ear; a closer one sounds purer and its first \
+         instants die sooner into a long tail, a wider one shimmers and holds its level longer. \
+         0 is the law, −1 the closest unison, +1 twice as wide.",
+        "The detuning of each string of that key × (1 + v) (`unison.width_*`). A single string \
+         has nothing to tune.",
+    ),
+    (
+        "technician.strike",
+        "Where this key's hammer meets its strings beside the law. A technician moves a hammer \
+         along its shank and trims the strike line by a millimetre or two, most of all in the \
+         top octaves, where it decides how much sound the note gives. 0 is the law, +0.02 a \
+         strike point 2 % further from the agraffe.",
+        "The strike point's share of the speaking length × (1 + v), after `strike_ratio` and its \
+         spread. A millimetre is 0.4 % of that share at C4 and 9 % at C8: ±0.05 covers what is \
+         done below C7, ±0.15 the last octave.",
+    ),
+    (
+        "technician.blow",
+        "The regulation of this key's action beside the law: how fast its hammer leaves for the \
+         same blow on the key. Let-off, blow distance and the key's friction differ a little \
+         from key to key, and regulating an action is evening them out. 0 is the law, +0.05 a \
+         hammer 5 % faster, about half a decibel louder and slightly brighter.",
+        "The hammer's speed for that key × (1 + v), after the velocity law and the soft pedal. A \
+         well regulated action is even within a few per cent; ±0.15 is a wide range.",
+    ),
+    (
+        "soundboard.structure.grip_pin_stiffness",
+        "How firmly the bridge pins hold each string along its length. A string bears on two thin \
+         pins driven into the bridge's cap: they bend and bed into the wood, so the strings hold \
+         the bridge's top less than the steel alone would, above all in the treble where the \
+         strings are short and stiff. 0: pins that do not give.",
+        "A stiffness per string in series with its E·A·(1/L + 1/l) (`strings_grip`). A steel pin \
+         2 mm across standing 6 to 8 mm out of the cap bends at 3·E·I/l³ ≈ 1 to 2 MN/m; two pins \
+         and the wood under them, 1 to 4 MN/m (an estimate, not measured).",
+    ),
+    (
         "soundboard.structure.back_length",
         "Length of the strings behind the bridge, up to their hitch pins.",
         "Pairs of MIDI note and metres, ascending. The shorter, the more the strings hold the bridge.",
@@ -1578,7 +1627,9 @@ mod tests {
     #[test]
     fn every_entry_is_a_parameter() {
         let reg = crate::Registry::new();
-        let keys: Vec<String> = reg.params().iter().map(|p| strip_indices(&p.path)).collect();
+        // The technician's tables are edited key by key, outside the
+        // registry (`KEY_TABLES`).
+        let keys: Vec<String> = reg.params().iter().map(|p| strip_indices(&p.path)).chain(crate::KEY_TABLES.iter().map(|t| t.path())).collect();
         for h in HELP {
             assert!(keys.iter().any(|k| k == h.0), "help for unknown parameter {}", h.0);
             assert!(!h.1.is_empty() && !h.2.is_empty(), "{}", h.0);

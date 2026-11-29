@@ -34,6 +34,9 @@ pub enum View {
     Mics,
     /// Sketches lighting the hovered parameter's part ([`crate::sketches`]).
     Sketches(&'static [Sketch]),
+    /// The technician's per-key tables ([`crate::technician`]), which are
+    /// no registry parameters: the page is listed though none lands on it.
+    Technician,
 }
 
 const KEYS: (u8, u8) = (21, 108);
@@ -111,6 +114,7 @@ pub const SECTIONS: &[Section] = &[
         ],
         view: View::Sketches(&[Sketch::String]),
     },
+    Section { title: "Technician", prefixes: &["technician."], curves: &[], view: View::Technician },
     Section { title: "Dampers", prefixes: &["damper.", "sympathetic."], curves: &[], view: View::Sketches(&[Sketch::Action, Sketch::String]) },
     Section { title: "Noises", prefixes: &["noise.", "body."], curves: &[], view: View::Sketches(&[Sketch::Action]) },
     Section { title: "Soundboard", prefixes: &["soundboard.", "bridge."], curves: &[], view: View::Sketches(&[Sketch::Plan]) },
@@ -146,6 +150,9 @@ mod tests {
         assert_eq!(SECTIONS[section_of("some_new_field")].title, "Other");
         assert_eq!(SECTIONS[section_of("strike_ratio")].title, "Hammer");
         assert_eq!(SECTIONS[section_of("macros.tone")].title, "Simple");
+        for t in piano_params::KEY_TABLES {
+            assert_eq!(SECTIONS[section_of(&t.key_path(60))].title, "Technician");
+        }
         // Every parameter of the model has its page.
         let reg = piano_params::Registry::new();
         let other: Vec<&str> = reg.params().iter().map(|p| p.path.as_str()).filter(|p| SECTIONS[section_of(p)].title == "Other").collect();
