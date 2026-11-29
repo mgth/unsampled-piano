@@ -47,4 +47,4 @@ So, as on a real piano: voicing sets the note's brightness and hardly its fundam
 
 ## Fitting them
 
-`unsampled-piano-compare --retouch <reference>` searches the four tables so that the model is uneven along the keyboard where a recorded piano is, or flattens the model's own unevenness (`--retouch-target even`). It writes the `[technician]` section and the preset with it (docs/compare_tool.md, "Retouching key by key"). Its values are fitted on measures and must be judged by ear.
+`unsampled-piano-compare --retouch <reference>` searches the four tables so that the model is uneven along the keyboard where a recorded piano is, or flattens the model's own unevenness (`--retouch-target even`). It writes the `[technician]` section and the preset with it (docs/compare_tool.md, "Retouching key by key"). Its values are fitted on measures and must be judged by ear. As the recordings are normalised, each key's loudness at the player (ISO 532-1, pp, mf and ff) is held to the model's own trend: without it the blow, which sets the level, was used to buy brightness and made the keyboard less even.

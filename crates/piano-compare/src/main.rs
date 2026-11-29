@@ -4,6 +4,7 @@
 mod app;
 mod audio;
 mod jobs;
+mod loudness;
 mod measure;
 mod model;
 mod plot;
