@@ -57,6 +57,133 @@ const HELP: &[(&str, &str, &str)] = &[
         "Applied to both channels after the room, smoothed with a 20 ms time constant so that \
          automation does not click. Presets use it to level close and distant microphone set-ups.",
     ),
+    // The recording chain's equaliser (piano_core::eq, docs/eq.md).
+    (
+        "eq.enabled",
+        "The equaliser of the recording chain, the desk after the microphones: a low shelf, four \
+         bells and a high shelf. It is not a part of the piano and stands for nothing in the \
+         instrument; its settings are a matter of taste, or fitted to a recording, never measured on \
+         a piano. It must not be used to hide a fault of the instrument's model: a tone that is \
+         wrong is fixed where it comes from. On, and flat (every gain 0 dB), by default.",
+        "Six RBJ Audio EQ Cookbook biquads in series (transposed direct form II, f64 state), one \
+         set per output channel, after everything else the engine does (output gain, noises, \
+         body, room), before the limiter. A band at exactly 0 dB is not computed, nor is the \
+         equaliser when this is under 0.5: flat, the output is bit for bit what it is without it.",
+    ),
+    (
+        "eq.low.freq",
+        "Frequency of the equaliser's low shelf (recording chain, not a part of the piano). Raises or lowers everything below this corner, like the bass knob of a desk.",
+        "Cookbook low shelf; its frequency is the shelf's midpoint (half the gain). Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.low.gain_db",
+        "Gain of the equaliser's low shelf: what the desk after the microphones adds or takes off \
+         on the shelf. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB on the shelf. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.low.q",
+        "Slope of the equaliser's low shelf at its corner: higher, steeper, with a bump beyond 0.707.",
+        "Cookbook shelf Q (0.707: the steepest without overshoot, the default). A setting of \
+         the recording chain, not a measured value.",
+    ),
+    (
+        "eq.b1.freq",
+        "Frequency of the equaliser's first bell (recording chain, not a part of the piano). A bell around this frequency (250 Hz by default).",
+        "Cookbook peaking filter centred here. Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.b1.gain_db",
+        "Gain of the equaliser's first bell: what the desk after the microphones adds or takes off \
+         at the centre. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB at the centre frequency. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.b1.q",
+        "Width of the equaliser's first bell: higher, narrower.",
+        "Cookbook Q: 1 (the default) spans about 1.4 octaves between the half-gain points. A setting of \
+         the recording chain, not a measured value.",
+    ),
+    (
+        "eq.b2.freq",
+        "Frequency of the equaliser's second bell (recording chain, not a part of the piano). A bell around this frequency (800 Hz by default).",
+        "Cookbook peaking filter centred here. Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.b2.gain_db",
+        "Gain of the equaliser's second bell: what the desk after the microphones adds or takes off \
+         at the centre. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB at the centre frequency. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.b2.q",
+        "Width of the equaliser's second bell: higher, narrower.",
+        "Cookbook Q: 1 (the default) spans about 1.4 octaves between the half-gain points. A setting of \
+         the recording chain, not a measured value.",
+    ),
+    (
+        "eq.b3.freq",
+        "Frequency of the equaliser's third bell (recording chain, not a part of the piano). A bell around this frequency (2.5 kHz by default).",
+        "Cookbook peaking filter centred here. Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.b3.gain_db",
+        "Gain of the equaliser's third bell: what the desk after the microphones adds or takes off \
+         at the centre. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB at the centre frequency. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.b3.q",
+        "Width of the equaliser's third bell: higher, narrower.",
+        "Cookbook Q: 1 (the default) spans about 1.4 octaves between the half-gain points. A setting of \
+         the recording chain, not a measured value.",
+    ),
+    (
+        "eq.b4.freq",
+        "Frequency of the equaliser's fourth bell (recording chain, not a part of the piano). A bell around this frequency (6 kHz by default).",
+        "Cookbook peaking filter centred here. Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.b4.gain_db",
+        "Gain of the equaliser's fourth bell: what the desk after the microphones adds or takes off \
+         at the centre. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB at the centre frequency. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.b4.q",
+        "Width of the equaliser's fourth bell: higher, narrower.",
+        "Cookbook Q: 1 (the default) spans about 1.4 octaves between the half-gain points. A setting of \
+         the recording chain, not a measured value.",
+    ),
+    (
+        "eq.high.freq",
+        "Frequency of the equaliser's high shelf (recording chain, not a part of the piano). Raises or lowers everything above this corner, like the treble knob of a desk.",
+        "Cookbook high shelf; its frequency is the shelf's midpoint (half the gain). Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.high.gain_db",
+        "Gain of the equaliser's high shelf: what the desk after the microphones adds or takes off \
+         on the shelf. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB on the shelf. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.high.q",
+        "Slope of the equaliser's high shelf at its corner: higher, steeper, with a bump beyond 0.707.",
+        "Cookbook shelf Q (0.707: the steepest without overshoot, the default). A setting of \
+         the recording chain, not a measured value.",
+    ),
     (
         "una_corda_softening",
         "How much softer the tone gets with the left (una corda) pedal. The pedal shifts the whole \

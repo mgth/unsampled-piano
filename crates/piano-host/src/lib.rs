@@ -225,6 +225,27 @@ mod tests {
         assert_eq!((shipped.sympathetic.gain, shipped.sympathetic.brake), (1.0, true));
     }
 
+    /// A preset from before the equaliser reads flat; a partial `[eq]`
+    /// keeps each other value at its own band's default; the equaliser is
+    /// the preset's, not the listening set-up's.
+    #[test]
+    fn the_equaliser_loads_partially_and_belongs_to_the_preset() {
+        use piano_core::eq::Eq;
+        let old: PianoModel = toml::from_str("hardness = 0.4\n").unwrap();
+        assert_eq!(old.eq, Eq::FLAT);
+        let m: PianoModel = toml::from_str("[eq.b3]\ngain_db = 2.5\n[eq.high]\nq = 1.2\n").unwrap();
+        assert_eq!(m.eq.b3.gain_db, 2.5);
+        assert_eq!((m.eq.b3.freq, m.eq.b3.q), (Eq::FLAT.b3.freq, Eq::FLAT.b3.q));
+        assert_eq!((m.eq.high.freq, m.eq.high.q, m.eq.high.gain_db), (Eq::FLAT.high.freq, 1.2, 0.0));
+        assert_eq!((m.eq.enabled, m.eq.low, m.eq.b1), (1.0, Eq::FLAT.low, Eq::FLAT.b1));
+        let back: PianoModel = toml::from_str(&preset_toml(&m)).unwrap();
+        assert_eq!(back.eq, m.eq);
+        // A listening set-up laid over keeps it; an instrument brings its own.
+        let l = overlay_preset(&m, "[room]\nenabled = false\n").unwrap();
+        assert_eq!(l.eq, m.eq);
+        assert_eq!(with_listening(&old, &m).eq, Eq::FLAT);
+    }
+
     #[test]
     fn listening_overlay_keeps_the_instrument() {
         let mut inst = PianoModel { hardness: 0.77, ..Default::default() };

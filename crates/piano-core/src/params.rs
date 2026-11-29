@@ -1844,6 +1844,10 @@ pub struct PianoModel {
     /// pass full scale and clip further down the chain.
     pub limiter: f64,
     pub limiter_ceiling_db: f64,
+    /// The recording chain's equaliser (crate::eq), the engine's last stage:
+    /// not a part of the piano, flat by default (docs/eq.md). A preset or
+    /// saved state from before it reads flat.
+    pub eq: crate::eq::Eq,
     /// Multiplies Stulov's Q0 (felt hardness / voicing).
     pub hardness: f64,
     /// Extra hardness growth per key around C4: Q0 ×= e^{slope·(n − 40)}
@@ -1973,6 +1977,7 @@ impl Default for PianoModel {
             output_gain_db: 0.0,
             limiter: 1.0,
             limiter_ceiling_db: -1.0,
+            eq: crate::eq::Eq::FLAT,
             // Top felt 0.3 × Stulov, with the core shallower at C4 and less
             // hysteresis: the middle's ff goes further into the core with a
             // steeper pulse (C4 ff: 44 N, 1.9 ms). 0.2 left the middle dull

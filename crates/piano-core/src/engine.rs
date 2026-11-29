@@ -273,6 +273,9 @@ pub struct Engine {
     base: PianoModel,
     /// Output gain, smoothed towards `live.output_gain_db`.
     gain: f32,
+    /// The recording chain's equaliser on every output channel, the last
+    /// stage (`live.eq`, crate::eq).
+    eq: crate::eq::EqStage,
     voices: Vec<Voice>,
     /// Pedal positions, 0–1.
     sustain: f64,
@@ -511,6 +514,7 @@ impl Engine {
             live,
             base,
             gain: db_to_gain(live.output_gain_db + OUTPUT_LEVEL_DB),
+            eq: crate::eq::EqStage::new(cfg.sample_rate),
             voices,
             sustain: 0.0,
             board_load: 1.0,
@@ -852,6 +856,11 @@ impl Engine {
             for o in out.iter_mut().skip(written) {
                 o[s0..s1].fill(0.0);
             }
+            // The recording chain's equaliser, last, on every channel
+            // written, with its values as this sub-block's events left them
+            // (nothing at all when off or flat).
+            let n = written.min(out.len());
+            self.eq.process(&self.live.eq, &mut out[..n], s0, s1);
             ev += n_ev;
             s0 = s1;
         }

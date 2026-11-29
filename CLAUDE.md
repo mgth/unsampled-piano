@@ -10,3 +10,7 @@ The piano is a physical model: every value in a preset must stay physically plau
 - A fitted value with no physical reading is allowed only when nothing better exists; it is named as fitted in the parameter's help and in the docs, never presented as measured.
 - When the ear prefers a variant that is not physically plausible, keep the plausible variant nearest to it and say what was given up.
 - A new parameter is justified physically in its help text: what it is on a real piano, how the model computes it, and how well its value is known.
+
+## Delegating to Opus
+
+When the session runs on Fable, it is good form to delegate to Opus (an agent started with `model: opus`) whatever lies within Opus's reach: wiring a parameter through the crates, a well-specified implementation, tests, docs, searches across the code, a measurement script. Fable keeps what needs its judgement (the design, the physics, reading the measurements, the final review) and checks what comes back before reporting it.

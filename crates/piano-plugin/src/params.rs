@@ -65,6 +65,7 @@ impl PianoParams {
 fn unit_suffix(unit: &'static str) -> &'static str {
     match unit {
         "dB" => " dB",
+        "Hz" => " Hz",
         "s" => " s",
         "m/s" => " m/s",
         "kg" => " kg",
