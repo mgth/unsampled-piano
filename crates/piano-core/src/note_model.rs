@@ -818,6 +818,13 @@ mod tests {
         let (law, fast) = (crate::engine::strike_stats(&cfg(0.0), 69, 80, None), crate::engine::strike_stats(&cfg(0.15), 69, 80, None));
         assert!(fast.1 > 1.1 * law.1 && fast.0 < law.0, "a faster hammer: {fast:?} against {law:?}");
         assert_eq!(crate::engine::strike_stats(&cfg(0.15), 70, 80, None), crate::engine::strike_stats(&cfg(0.0), 70, 80, None));
+        // With the musician's touch on top, the diagnostics read the speed the engine strikes at.
+        let mut touched = cfg(0.15);
+        touched.model.macros.touch = 1.0;
+        let played = touched.model.with_macros();
+        assert!(played.velocity.hammer_speed(100) != touched.model.velocity.hammer_speed(100));
+        let read = crate::engine::hammer_velocity(&touched, 69, 100);
+        assert!((read / played.velocity.hammer_speed(100) - 1.15).abs() < 1e-6, "{read}");
     }
 
     /// The frame two way: a key's partials lose to the frame at their

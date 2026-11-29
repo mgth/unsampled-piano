@@ -120,8 +120,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // (The engine's differentiator expects acceleration weights.)
             let mut hm = piano_core::board::board_modes_heard_at(&sb, &[points[r]; 16], sr);
             piano_core::board::to_acceleration_weights(&mut hm, sr);
+            // (And the listening set-up's gain, which the engine puts on
+            // every microphone weight.)
+            let gain = 10f64.powf(sb.params.mic_gain_db / 20.0);
             let e = piano_core::board::stereo_transfer(&hm, zones.as_ref(), mics, 0, w, sr);
-            db(e[0].norm_sqr() + e[1].norm_sqr())
+            db(gain * gain * (e[0].norm_sqr() + e[1].norm_sqr()))
         } else {
             0.0
         };

@@ -1686,7 +1686,14 @@ pub fn contact_oversampling(cfg: &EngineConfig, note: u8) -> usize {
 /// MIDI velocity → hammer velocity on `note`, as the engine strikes it
 /// ([`crate::params::PianoModel::hammer_speed`]).
 pub fn hammer_velocity(cfg: &EngineConfig, note: u8, velocity: u8) -> f64 {
-    cfg.model.hammer_speed(note, velocity)
+    cfg.model.with_macros().hammer_speed(note, velocity)
+}
+
+/// The model the engine plays for `cfg`: the musician's controls applied,
+/// as [`crate::instrument::Instrument`] builds its notes and as the live
+/// parameters read them. The strike's diagnostics below start from it.
+fn played_model(cfg: &EngineConfig) -> PianoModel {
+    cfg.model.with_macros()
 }
 
 /// Contact duration (s) and peak force (N) of one strike on a string at
@@ -1698,12 +1705,13 @@ pub fn strike_stats(cfg: &EngineConfig, note: u8, velocity: u8, oversample: Opti
 
 /// Contact duration (s), peak force (N) and largest felt compression (m).
 pub fn strike_stats_full(cfg: &EngineConfig, note: u8, velocity: u8, oversample: Option<usize>) -> (f64, f64, f64) {
-    let board = cfg.model.board();
-    let nm = crate::note_model::NoteModel::build(&cfg.model, board.as_ref(), None, note, cfg.sample_rate, MAX_MODES);
+    let model = played_model(cfg);
+    let board = model.board();
+    let nm = crate::note_model::NoteModel::build(&model, board.as_ref(), None, note, cfg.sample_rate, MAX_MODES);
     let mut v = Voice::new(cfg.sample_rate, cfg.max_block);
     v.setup(&nm, false);
     let os = oversample.unwrap_or_else(|| contact_oversampling(cfg, note));
-    v.strike(&nm, hammer_velocity(cfg, note, velocity), os, 0.0, 0.0, 0.0);
+    v.strike(&nm, model.hammer_speed(note, velocity), os, 0.0, 0.0, 0.0);
     let mut out = vec![0.0f32; 256];
     while v.contact.is_active() {
         v.contact.run(&mut out, None);
@@ -1719,11 +1727,12 @@ pub fn strike_force(cfg: &EngineConfig, note: u8, velocity: u8) -> Vec<f64> {
 
 /// The same, string by string.
 pub fn strike_forces(cfg: &EngineConfig, note: u8, velocity: u8) -> Vec<[f64; crate::hammer::NS]> {
-    let board = cfg.model.board();
-    let nm = crate::note_model::NoteModel::build(&cfg.model, board.as_ref(), None, note, cfg.sample_rate, MAX_MODES);
+    let model = played_model(cfg);
+    let board = model.board();
+    let nm = crate::note_model::NoteModel::build(&model, board.as_ref(), None, note, cfg.sample_rate, MAX_MODES);
     let mut v = Voice::new(cfg.sample_rate, cfg.max_block);
     v.setup(&nm, false);
-    v.strike(&nm, hammer_velocity(cfg, note, velocity), contact_oversampling(cfg, note), 0.0, 0.0, 0.0);
+    v.strike(&nm, model.hammer_speed(note, velocity), contact_oversampling(cfg, note), 0.0, 0.0, 0.0);
     let mut out = [0.0f32; 1];
     let mut force = Vec::new();
     while v.contact.is_active() && v.contact.run(&mut out, None) == 1 {
