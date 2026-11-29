@@ -287,6 +287,11 @@ const PIN_ROW: f64 = 0.016;
 const PIN_GAP_GRAND: f64 = 0.048;
 const PIN_GAP_CAPO: f64 = 0.09;
 const PIN_ROW_GRAND: f64 = 0.017;
+/// How much nearer its strings' end than the first row's distance a
+/// grand's unison's first pin may stand, of the rows' spacing (4 mm: within
+/// what the distance itself is known to), before the unison starts a row
+/// further. A drawing's choice, not a measured value.
+const PIN_ROW_SLACK: f64 = 0.25;
 /// A grand's unison's pins across where its strings cannot run straight
 /// on to them: that much of an even share of the keys' pitch from one to
 /// the next, the whole that much of a coil's radius to the right (the
@@ -1705,7 +1710,11 @@ pub fn tuning_pins(model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds
             let back = match level(m) {
                 Some(x) => {
                     let (parity, nth) = (row as usize % 2, row as usize / 2);
-                    let from = ((x - (ax - gap)) / rows - 1e-9).ceil().max(0.0) as usize;
+                    // (A row may stand [`PIN_ROW_SLACK`] of the rows' spacing
+                    // short of that: a line of string ends that is level
+                    // within less keeps all its unisons on the same rows,
+                    // not the one rearmost key alone on the first.)
+                    let from = ((x - (ax - gap)) / rows - PIN_ROW_SLACK).ceil().max(0.0) as usize;
                     let r0 = from + (from + parity) % 2;
                     (ax - (x - rows * (r0 + 2 * nth) as f64)) / ux.max(0.5)
                 }
@@ -3252,6 +3261,25 @@ mod tests {
         let outline = board_outline(&sb);
         let k = front_edge(&outline, &sb).unwrap();
         assert!(outline[k].0.abs() < 1e-9 && outline[(k + 1) % outline.len()].0.abs() < 1e-9);
+    }
+
+    #[test]
+    fn one_rearmost_key_keeps_its_neighbours_rows() {
+        // The Concert grand's top section, whose string ends are level
+        // within 2 mm: with C7's the rearmost by a hair, its pins still
+        // stand on the rows of the unisons two keys either side.
+        let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
+        let m = piano_host::load_preset(&preset).unwrap();
+        let sb = m.soundboard.unwrap().resolved();
+        let hx = hammer_x(&m, &sb);
+        let mut ends: Vec<_> = (21..=108u8).map(|k| string_ends(&m, &sb, hx, k)).collect();
+        let rear = (92..=108usize).map(|k| ends[k - 21].0 .0).fold(f64::MIN, f64::max);
+        ends[96 - 21].0 .0 = rear + 0.00002;
+        let pins = tuning_pins(&m, &sb, &ends);
+        let first = |k: u8| pins[(21..k).map(|j| m.note(j).strings).sum::<usize>()].at.0;
+        for k in [94, 98] {
+            assert!((first(96) - first(k)).abs() < 0.002, "C7's pins at {}, key {k}'s at {}", first(96), first(k));
+        }
     }
 
     #[test]
