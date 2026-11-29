@@ -464,13 +464,14 @@ pub(crate) fn chain_choice(keys: &[(usize, Vec<(f64, f64)>)], smooth: f64, scale
 }
 
 /// The keys without data get the line between their nearest fitted keys
-/// (the nearest one's value beyond the last), within the bounds.
-fn fill_gaps(x: &mut Values, fitted: &[bool]) {
+/// (the nearest one's value beyond the last), within the bounds, in the
+/// tables retouched only: the others keep every value as it came in.
+fn fill_gaps(x: &mut Values, fitted: &[bool], tables: &[Table]) {
     let f: Vec<usize> = (0..N).filter(|&i| fitted[i]).collect();
     if f.is_empty() {
         return;
     }
-    for t in Table::ALL {
+    for &t in tables {
         let row = &mut x[t as usize];
         for i in (0..N).filter(|&i| !fitted[i]) {
             let p = f.iter().rev().find(|&&j| j < i);
@@ -496,6 +497,23 @@ fn technician(base: &Technician, x: &Values) -> Technician {
     t
 }
 
+/// What the search measures its candidates with: the engine ([`Bench`]),
+/// or a synthetic keyboard in the tests.
+trait Measurer {
+    /// The keys of `keys` with these tables, one model for all.
+    fn measure(&mut self, x: &Values, keys: &[u8], what: &str) -> Meas;
+    /// One key at a time, each with its own model: `items` (key, tables).
+    fn measure_each(&mut self, items: &[(u8, Values)], what: &str) -> Vec<Meas>;
+}
+
+/// The keys whose strings have no damper in the instrument as it is built
+/// (the musician's controls applied: the resonance moves the dampers' top):
+/// they answer every note.
+fn undamped(model: &PianoModel, quality: Quality) -> Vec<bool> {
+    let top = quality.apply(model).with_macros().damper.highest_note;
+    (0..N).map(|i| midi(i) > top).collect()
+}
+
 /// Renders models with the given tables and measures them, counting.
 struct Bench {
     base: PianoModel,
@@ -512,7 +530,9 @@ impl Bench {
         m.technician = technician(&self.base.technician, x);
         m
     }
+}
 
+impl Measurer for Bench {
     fn measure(&mut self, x: &Values, keys: &[u8], what: &str) -> Meas {
         let t = Instant::now();
         let r = Renderer::from_model(&self.model(x), self.quality);
@@ -523,7 +543,6 @@ impl Bench {
         res.iter().map(|(k, a)| (*k, scaled(a))).collect()
     }
 
-    /// One key at a time, each with its own model: `items` (key, tables).
     fn measure_each(&mut self, items: &[(u8, Values)], what: &str) -> Vec<Meas> {
         let t = Instant::now();
         let (base, quality, layers) = (self.base, self.quality, self.layers.clone());
@@ -549,8 +568,8 @@ impl Bench {
     }
 }
 
-struct Search {
-    bench: Bench,
+struct Search<B: Measurer> {
+    bench: B,
     obj: Objective,
     tables: Vec<Table>,
     smooth: f64,
@@ -560,34 +579,35 @@ struct Search {
     undamped: Vec<bool>,
 }
 
-impl Search {
+impl<B: Measurer> Search<B> {
     fn fitted_keys(&self) -> Vec<u8> {
         (0..N).filter(|&i| self.fitted[i]).map(midi).collect()
     }
 
-    /// Keeps the new values of a key only where its cost fell; the measures
-    /// of the kept state, key by key.
+    /// Keeps the new values of a key only where its cost fell, then renders
+    /// the state kept: a key's measures depend on the undamped strings'
+    /// unisons, so the old render of a key put back does not describe the
+    /// keyboard kept. Returns its measures at the fitted keys.
     fn verify(&mut self, old: &Values, old_meas: &Meas, new: &mut Values, label: &str) -> (Meas, usize) {
         let keys = self.fitted_keys();
-        let new_meas = self.bench.measure(new, &keys, &format!("{label}, verified"));
+        let tried = *new;
+        let new_meas = self.bench.measure(new, &keys, &format!("{label}, candidate"));
         let mut kept = 0;
-        let mut meas = old_meas.clone();
         for i in (0..N).filter(|&i| self.fitted[i]) {
             let moved = Table::ALL.iter().any(|&t| new[t as usize][i] != old[t as usize][i]);
             if moved && self.obj.cost(i, &new_meas) < self.obj.cost(i, old_meas) - KEEP {
                 kept += 1;
-                for &l in &self.bench.layers {
-                    if let Some(v) = new_meas.get(&(midi(i), l)) {
-                        meas.insert((midi(i), l), *v);
-                    }
-                }
             } else {
                 for t in Table::ALL {
                     new[t as usize][i] = old[t as usize][i];
                 }
             }
         }
-        fill_gaps(new, &self.fitted);
+        fill_gaps(new, &self.fitted, &self.tables);
+        if *new == tried {
+            return (new_meas, kept);
+        }
+        let meas = if *new == *old { old_meas.clone() } else { self.bench.measure(new, &keys, &format!("{label}, kept")) };
         (meas, kept)
     }
 
@@ -653,7 +673,7 @@ impl Search {
                 new[t as usize][i] = on_grid(t, midi(i), x[t as usize][i] + DAMP * (xs[i][j] - x[t as usize][i]));
             }
         }
-        fill_gaps(&mut new, &self.fitted);
+        fill_gaps(&mut new, &self.fitted, &self.tables);
         let (m, kept) = self.verify(x, meas, &mut new, label);
         (new, m, kept)
     }
@@ -715,7 +735,7 @@ impl Search {
         for (c, &j) in chain.iter().zip(&pick) {
             new[u][c.0] = c.1[j].0;
         }
-        fill_gaps(&mut new, &self.fitted);
+        fill_gaps(&mut new, &self.fitted, &self.tables);
         let (m, kept) = self.verify(x, meas, &mut new, label);
         (new, m, kept)
     }
@@ -734,12 +754,14 @@ fn rms(v: &[f64]) -> f64 {
 }
 
 /// The reference's layers to fit: those asked (or mf and ff), that it
-/// recorded, one of any two that are the same recording (equal measures at
-/// every key they share).
-fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<Vec<u8>, String> {
+/// recorded; and its recordings at them, a recording that two layers share
+/// at a key (equal measures: Splendid's pp and mf are the same files)
+/// counted once there, in the louder layer. A layer left with no key of its
+/// own is not fitted (nor rendered).
+fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, Results), String> {
     let lname = |l: u8| LAYERS.iter().find(|x| x.0 == l).map_or("?", |x| x.1);
     let Some(r) = reference else {
-        return Ok(if asked.is_empty() { vec![8, 13] } else { asked.to_vec() });
+        return Ok((if asked.is_empty() { vec![8, 13] } else { asked.to_vec() }, Results::new()));
     };
     let has = |l: u8| r.keys().any(|k| k.1 == l);
     let mut layers: Vec<u8> = if asked.is_empty() {
@@ -752,23 +774,34 @@ fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<Vec<u8>, S
     };
     layers.sort();
     layers.dedup();
-    let same = |a: u8, b: u8| {
-        let common: Vec<u8> = (LOW..=HIGH).filter(|&k| r.contains_key(&(k, a)) && r.contains_key(&(k, b))).collect();
-        !common.is_empty() && common.iter().all(|&k| r[&(k, a)].values == r[&(k, b)].values)
-    };
-    let mut out: Vec<u8> = Vec::new();
-    for &l in layers.iter().rev() {
-        if let Some(&o) = out.iter().find(|&&o| same(o, l)) {
-            eprintln!("retouch: the reference's {} and {} are the same recording: {} is fitted once", lname(l), lname(o), lname(o));
-        } else {
-            out.push(l);
+    let mut kept: Results = r.iter().filter(|(k, _)| layers.contains(&k.1)).map(|(k, a)| (*k, a.clone())).collect();
+    for (n, &l) in layers.iter().enumerate() {
+        let mut dropped = Vec::new();
+        for k in LOW..=HIGH {
+            let Some(a) = kept.get(&(k, l)) else { continue };
+            if let Some(&o) = layers[n + 1..].iter().find(|&&o| kept.get(&(k, o)).is_some_and(|b| b.values == a.values)) {
+                dropped.push((k, o));
+            }
+        }
+        if let Some(&(_, o)) = dropped.first() {
+            eprintln!(
+                "retouch: the reference's {} and {} are the same recording at {} key{}: fitted once there, as {}",
+                lname(l),
+                lname(o),
+                dropped.len(),
+                if dropped.len() > 1 { "s" } else { "" },
+                lname(o)
+            );
+        }
+        for (k, _) in dropped {
+            kept.remove(&(k, l));
         }
     }
-    out.reverse();
-    if out.is_empty() {
+    layers.retain(|&l| kept.keys().any(|k| k.1 == l));
+    if layers.is_empty() {
         return Err("the reference has none of the layers to fit (mf, ff)".into());
     }
-    Ok(out)
+    Ok((layers, kept))
 }
 
 /// The `[technician]` section of a preset, written by [`KeyTable`]'s own
@@ -807,11 +840,144 @@ pub fn fragment(tech: &Technician, comment: &str) -> String {
     out
 }
 
-/// A table header line (`[name]`, `[a.b]`), not an array of values.
-fn header(line: &str) -> Option<&str> {
-    let t = line.split('#').next().unwrap_or("").trim_end();
-    let inner = t.strip_prefix('[')?.strip_suffix(']')?;
-    (!inner.starts_with('[') && !inner.contains(',') && inner.trim().chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '"')).then(|| inner.trim())
+/// One table header of a TOML text: its line, its key (the dotted parts,
+/// quotes taken off) and whether it opens an array of tables (`[[…]]`).
+#[derive(Debug, PartialEq)]
+struct Header {
+    line: usize,
+    key: Vec<String>,
+    array: bool,
+}
+
+/// The key of a header line, `[a . "b c"]` or `[[a.b]]` with any blank
+/// before it and a comment after; None if the line is not one.
+fn parse_header(line: &str) -> Option<(Vec<String>, bool)> {
+    let t = line.trim_start();
+    let array = t.starts_with("[[");
+    let mut rest: Vec<char> = t[if array { 2 } else { 1 }..].chars().collect();
+    rest.reverse();
+    let mut key = Vec::new();
+    let skip = |r: &mut Vec<char>| {
+        while r.last().is_some_and(|c| *c == ' ' || *c == '\t') {
+            r.pop();
+        }
+    };
+    loop {
+        skip(&mut rest);
+        let mut part = String::new();
+        match rest.pop()? {
+            q @ ('"' | '\'') => loop {
+                match rest.pop()? {
+                    c if c == q => break,
+                    '\\' if q == '"' => part.push(rest.pop()?),
+                    c => part.push(c),
+                }
+            },
+            c if c.is_ascii_alphanumeric() || c == '_' || c == '-' => {
+                part.push(c);
+                while rest.last().is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-') {
+                    part.push(rest.pop()?);
+                }
+            }
+            _ => return None,
+        }
+        key.push(part);
+        skip(&mut rest);
+        match rest.pop()? {
+            '.' => continue,
+            ']' => {
+                if array && rest.pop()? != ']' {
+                    return None;
+                }
+                skip(&mut rest);
+                return (rest.is_empty() || rest.last() == Some(&'#')).then_some((key, array));
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// The table headers of a TOML text, found as a parser finds them: a line
+/// that starts (after any blank) with `[` outside every string, multi-line
+/// string, array or inline table of a value.
+fn headers(text: &str) -> Vec<Header> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum S {
+        Code,
+        Basic,
+        Literal,
+        MultiBasic,
+        MultiLiteral,
+    }
+    let (mut state, mut depth, mut out) = (S::Code, 0i32, Vec::new());
+    for (n, line) in text.lines().enumerate() {
+        if state == S::Code && depth == 0 && line.trim_start().starts_with('[') {
+            if let Some((key, array)) = parse_header(line) {
+                out.push(Header { line: n, key, array });
+            }
+            continue;
+        }
+        let c: Vec<char> = line.chars().collect();
+        let three = |i: usize, q: char| c.len() >= i + 3 && c[i] == q && c[i + 1] == q && c[i + 2] == q;
+        let mut i = 0;
+        while i < c.len() {
+            match state {
+                S::Code => match c[i] {
+                    '#' => break,
+                    '"' if three(i, '"') => {
+                        state = S::MultiBasic;
+                        i += 2;
+                    }
+                    '\'' if three(i, '\'') => {
+                        state = S::MultiLiteral;
+                        i += 2;
+                    }
+                    '"' => state = S::Basic,
+                    '\'' => state = S::Literal,
+                    '[' | '{' => depth += 1,
+                    ']' | '}' => depth -= 1,
+                    _ => {}
+                },
+                S::Basic => match c[i] {
+                    '\\' => i += 1,
+                    '"' => state = S::Code,
+                    _ => {}
+                },
+                S::Literal => {
+                    if c[i] == '\'' {
+                        state = S::Code;
+                    }
+                }
+                S::MultiBasic => {
+                    if c[i] == '\\' {
+                        i += 1;
+                    } else if three(i, '"') {
+                        // Up to two more quotes belong to the string.
+                        while i + 3 < c.len() && c[i + 3] == '"' {
+                            i += 1;
+                        }
+                        state = S::Code;
+                        i += 2;
+                    }
+                }
+                S::MultiLiteral => {
+                    if three(i, '\'') {
+                        while i + 3 < c.len() && c[i + 3] == '\'' {
+                            i += 1;
+                        }
+                        state = S::Code;
+                        i += 2;
+                    }
+                }
+            }
+            i += 1;
+        }
+        // A one-line string ends with its line (or the text is not TOML).
+        if matches!(state, S::Basic | S::Literal) {
+            state = S::Code;
+        }
+    }
+    out
 }
 
 /// A preset's text with its `[technician]` section replaced by `section`
@@ -819,8 +985,9 @@ fn header(line: &str) -> Option<&str> {
 /// it was. The comments just before the next section stay with it.
 pub fn with_section(text: &str, section: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
+    let hs = headers(text);
     let mut out = String::new();
-    let Some(start) = lines.iter().position(|l| header(l) == Some("technician")) else {
+    let Some(h) = hs.iter().position(|h| !h.array && h.key == ["technician"]) else {
         out.push_str(text);
         if !text.is_empty() && !text.ends_with('\n') {
             out.push('\n');
@@ -831,7 +998,8 @@ pub fn with_section(text: &str, section: &str) -> String {
         out.push_str(section);
         return out;
     };
-    let end = (start + 1..lines.len()).find(|&i| header(lines[i]).is_some()).unwrap_or(lines.len());
+    let start = hs[h].line;
+    let end = hs.get(h + 1).map_or(lines.len(), |n| n.line);
     let mut keep = end;
     while keep > start + 1 && {
         let t = lines[keep - 1].trim();
@@ -852,13 +1020,98 @@ pub fn with_section(text: &str, section: &str) -> String {
     out
 }
 
+/// The files of a run, in its output folder.
+struct Outputs {
+    fragment: PathBuf,
+    preset: PathBuf,
+    report_json: PathBuf,
+    report_md: PathBuf,
+    isolation: PathBuf,
+}
+
+/// The fragment and the retouched preset: fixed names, whatever the input
+/// preset is called.
+pub const FRAGMENT: &str = "technician.toml";
+pub const RETOUCHED: &str = "retouched.toml";
+
+impl Outputs {
+    /// Creates the folder; refuses one where a file would overwrite the
+    /// input preset.
+    fn new(out: &Path, input: Option<&Path>) -> Result<Self, String> {
+        std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let dir = out.canonicalize().map_err(|e| format!("{}: {e}", out.display()))?;
+        let o = Self {
+            fragment: dir.join(FRAGMENT),
+            preset: dir.join(RETOUCHED),
+            report_json: dir.join("report.json"),
+            report_md: dir.join("report.md"),
+            isolation: dir.join("isolation.json"),
+        };
+        if let Some(p) = input {
+            let p = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
+            for f in [&o.fragment, &o.preset, &o.report_json, &o.report_md, &o.isolation] {
+                if *f == p || f.canonicalize().is_ok_and(|g| g == p) {
+                    return Err(format!("--retouch-out: {} would overwrite the input preset; choose another folder", f.display()));
+                }
+            }
+        }
+        Ok(o)
+    }
+}
+
+/// The paths where two models differ, as their presets would write them
+/// (at most `max`).
+fn differences(a: &PianoModel, b: &PianoModel, max: usize) -> Vec<String> {
+    fn walk(a: &toml::Value, b: &toml::Value, path: &str, out: &mut Vec<String>) {
+        match (a, b) {
+            (toml::Value::Table(x), toml::Value::Table(y)) => {
+                let mut keys: Vec<&String> = x.keys().chain(y.keys()).collect();
+                keys.sort();
+                keys.dedup();
+                for k in keys {
+                    let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                    match (x.get(k), y.get(k)) {
+                        (Some(u), Some(v)) => walk(u, v, &p, out),
+                        _ => out.push(p),
+                    }
+                }
+            }
+            _ if a != b => out.push(path.to_string()),
+            _ => {}
+        }
+    }
+    let t = |m: &PianoModel| toml::Value::Table(toml::Table::try_from(m).expect("model serialises"));
+    let mut out = Vec::new();
+    walk(&t(a), &t(b), "", &mut out);
+    if out.is_empty() && a != b {
+        out.push("(a value the preset text cannot tell apart)".into());
+    }
+    out.truncate(max);
+    out
+}
+
+/// The input preset's text with `section` in place of its `[technician]`,
+/// checked: read back as a preset and `replay`ed (the bench's listening laid
+/// over it), it must be `expected`, the model the search ended on, in every
+/// parameter.
+fn export(text: &str, section: &str, replay: impl Fn(PianoModel) -> Result<PianoModel, String>, expected: &PianoModel) -> Result<String, String> {
+    let full = with_section(text, section);
+    let back: PianoModel = toml::from_str(&full).map_err(|e| format!("the retouched preset does not load: {e}"))?;
+    let back = replay(back)?;
+    if back != *expected {
+        return Err(format!("the retouched preset does not replay the model fitted (nothing written); it differs at {}", differences(&back, expected, 10).join(", ")));
+    }
+    Ok(full)
+}
+
 /// How far a width set on other keys leaks into a key's measures: at each
 /// key, the width on that key alone against the same width on every key, in
 /// floors (the largest over layers and measures), beside the width's own
 /// effect on the key.
-fn isolation(bench: &mut Bench, x: &Values, obj: &Objective, highest: u8) -> serde_json::Value {
+fn isolation(bench: &mut Bench, x: &Values, obj: &Objective, free: &[bool]) -> serde_json::Value {
     let u = Table::Unison as usize;
-    let mut keys: Vec<u8> = vec![48, 72, 84];
+    let highest = (0..N).rev().find(|&i| !free[i]).map_or(LOW, midi);
+    let mut keys: Vec<u8> = vec![48, 72, 84.min(highest)];
     keys.extend([highest + 2, 96, 103].into_iter().filter(|&k| k > highest && k <= HIGH));
     keys.sort();
     keys.dedup();
@@ -912,6 +1165,7 @@ fn isolation(bench: &mut Bench, x: &Values, obj: &Objective, highest: u8) -> ser
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     mut sources: Vec<Source>,
+    root: &Path,
     model: &PianoModel,
     quality: Quality,
     preset: Option<&Path>,
@@ -920,6 +1174,18 @@ pub fn run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     low_priority(true);
+    // Before any render: where the files go, and the input's text, read once
+    // (the default instrument written whole, as a preset of it would be).
+    let files = Outputs::new(&opts.out, preset)?;
+    let text = match preset {
+        Some(p) => std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?,
+        None => piano_host::preset_toml(&PianoModel::default()),
+    };
+    let replay = |m: PianoModel| crate::model::with_listening(root, m);
+    let read: PianoModel = toml::from_str(&text).map_err(|e| format!("the input preset: {e}"))?;
+    if replay(read)? != *model {
+        return Err(format!("the input preset read again is not the model loaded; it differs at {}", differences(&replay(read)?, model, 10).join(", ")).into());
+    }
     let reference = if opts.target == Target::Even && opts.reference == "none" {
         None
     } else {
@@ -934,10 +1200,9 @@ pub fn run(
         cache.lock().unwrap().save();
         Some(r)
     };
-    let layers = choose_layers(reference.as_ref(), &opts.layers)?;
+    let (layers, recorded) = choose_layers(reference.as_ref(), &opts.layers)?;
     let lnames: Vec<&str> = layers.iter().filter_map(|&l| LAYERS.iter().find(|x| x.0 == l).map(|x| x.1)).collect();
-    std::fs::create_dir_all(&opts.out)?;
-    let ref_meas: Meas = reference.as_ref().map_or_else(Meas::new, |r| r.iter().filter(|(k, _)| layers.contains(&k.1)).map(|(k, a)| (*k, scaled(a))).collect());
+    let ref_meas: Meas = recorded.iter().map(|(k, a)| (*k, scaled(a))).collect();
     let mut x: Values = [[0.0; N]; 4];
     for t in Table::ALL {
         for (i, v) in x[t as usize].iter_mut().enumerate() {
@@ -945,7 +1210,7 @@ pub fn run(
         }
     }
     let x_in = x;
-    let highest = model.damper.highest_note;
+    let free = undamped(model, quality);
     let mut bench = Bench { base: *model, quality, layers: layers.clone(), threads: opts.threads, renders: 0, notes: 0 };
     eprintln!("retouch: {} ({}), layers {}, tables {}, smoothness {}", opts.reference, opts.target.name(), lnames.join(", "), opts.tables.iter().map(|t| t.name()).collect::<Vec<_>>().join(", "), opts.smooth);
     let all: Vec<u8> = (LOW..=HIGH).collect();
@@ -959,13 +1224,12 @@ pub fn run(
     let first = obj.total(&base);
     eprintln!("retouch: {n_fit} keys fitted, cost {first:.0}");
     if opts.isolation {
-        let iso = isolation(&mut bench, &x, &obj, highest);
-        let path = opts.out.join("isolation.json");
-        std::fs::write(&path, serde_json::to_string_pretty(&iso)?)?;
-        eprintln!("retouch: isolation check written to {} ({:.0} s)", path.display(), start.elapsed().as_secs_f64());
+        let iso = isolation(&mut bench, &x, &obj, &free);
+        std::fs::write(&files.isolation, serde_json::to_string_pretty(&iso)?)?;
+        eprintln!("retouch: isolation check written to {} ({:.0} s)", files.isolation.display(), start.elapsed().as_secs_f64());
         return Ok(());
     }
-    let mut search = Search { bench, obj, tables: opts.tables.clone(), smooth: opts.smooth, fitted, undamped: (0..N).map(|i| midi(i) > highest).collect() };
+    let mut search = Search { bench, obj, tables: opts.tables.clone(), smooth: opts.smooth, fitted, undamped: free };
     let mut meas = base.clone();
     let mut log = Vec::new();
     let steps: [(&str, bool); 3] = [("voicing, strike, blow (1)", true), ("unison", false), ("voicing, strike, blow (2)", true)];
@@ -977,8 +1241,12 @@ pub fn run(
         eprintln!("retouch: {label}: {kept} keys moved; cost {c:.0}");
         log.push(json!({ "round": label, "keys_moved": kept, "cost": c }));
     }
-    let after = search.bench.measure(&x, &search.fitted_keys(), "the retouched model");
+    // The last round's measures are those of the state kept, rendered.
+    let after = meas;
     let last = search.obj.total(&after);
+    if let Some(t) = Table::ALL.into_iter().find(|t| !opts.tables.contains(t) && x[*t as usize] != x_in[*t as usize]) {
+        return Err(format!("internal: the {} table, not retouched, changed", t.name()).into());
+    }
     eprintln!("retouch: cost {first:.0} -> {last:.0} ({} renders, {} notes, {:.0} s)", search.bench.renders, search.bench.notes, start.elapsed().as_secs_f64());
 
     // The files.
@@ -994,22 +1262,11 @@ pub fn run(
         if opts.target == Target::Match { format!("brought towards {}'s", opts.reference) } else { "flattened".to_string() },
     );
     let section = fragment(&tech, &comment);
-    let back: PianoModel = toml::from_str(&section).map_err(|e| format!("technician.toml does not load back: {e}"))?;
+    let back: PianoModel = toml::from_str(&section).map_err(|e| format!("{FRAGMENT} does not load back: {e}"))?;
     if back.technician != tech {
-        return Err("technician.toml does not read back as the tables found".into());
+        return Err(format!("{FRAGMENT} does not read back as the tables found").into());
     }
-    std::fs::write(opts.out.join("technician.toml"), &section)?;
-    let text = match preset {
-        Some(p) => std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?,
-        None => String::new(),
-    };
-    let full = with_section(&text, &section);
-    let back: PianoModel = toml::from_str(&full).map_err(|e| format!("the retouched preset does not load: {e}"))?;
-    if back.technician != tech {
-        return Err("the retouched preset does not read back with the tables found (a [technician] the text edit missed?)".into());
-    }
-    let name = preset.and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("default.toml").to_string();
-    std::fs::write(opts.out.join(&name), &full)?;
+    let full = export(&text, &section, replay, &search.bench.model(&x))?;
 
     let lname = |l: u8| LAYERS.iter().find(|x| x.0 == l).map_or("?", |x| x.1);
     let mut keys_json = Vec::new();
@@ -1073,7 +1330,7 @@ pub fn run(
         "renders": search.bench.renders, "notes_rendered": search.bench.notes, "seconds": start.elapsed().as_secs_f64(),
         "keys": keys_json,
     });
-    std::fs::write(opts.out.join("report.json"), serde_json::to_string_pretty(&report)?)?;
+    let report_json = serde_json::to_string_pretty(&report)?;
 
     // The summary for a reader.
     let mut md = String::new();
@@ -1117,8 +1374,12 @@ pub fn run(
     }
     let worse: Vec<String> = summary.iter().filter(|s| s.2.is_finite() && s.3 >= s.2 - KEEP).map(|s| format!("{} ({:.1} -> {:.1})", note_name(s.0), s.2, s.3)).collect();
     let _ = writeln!(md, "\n## Keys that could not be improved\n\n{}", if worse.is_empty() { "None.".to_string() } else { worse.join(", ") });
-    let _ = writeln!(md, "\nFiles: `technician.toml` (the `[technician]` section alone), `{name}` (the preset with it), `report.json` (every key's values, costs and measures).");
-    std::fs::write(opts.out.join("report.md"), md)?;
+    let _ = writeln!(md, "\nFiles: `{FRAGMENT}` (the `[technician]` section alone), `{RETOUCHED}` (the input preset with it, every other line kept), `report.json` (every key's values, costs and measures).");
+    // Everything checked: the files, together.
+    std::fs::write(&files.fragment, &section)?;
+    std::fs::write(&files.preset, &full)?;
+    std::fs::write(&files.report_json, report_json)?;
+    std::fs::write(&files.report_md, md)?;
     eprintln!("retouch: written to {}", opts.out.display());
     Ok(())
 }
@@ -1190,13 +1451,13 @@ mod tests {
         v[0][10] = 0.2;
         v[0][12] = 0.4;
         f[11] = false;
-        fill_gaps(&mut v, &f);
+        fill_gaps(&mut v, &f, &Table::ALL);
         assert!((v[0][11] - 0.3).abs() <= QUANTUM, "{}", v[0][11]);
         // Beyond the last fitted key: its value, within the bounds.
         let mut f = [false; N];
         f[40] = true;
         v[Table::Strike as usize][40] = 0.2;
-        fill_gaps(&mut v, &f);
+        fill_gaps(&mut v, &f, &Table::ALL);
         assert_eq!(v[Table::Strike as usize][0], 51.0 * QUANTUM);
         assert_eq!(v[Table::Strike as usize][87], 0.150390625 - QUANTUM);
     }
@@ -1306,22 +1567,255 @@ mod tests {
         assert_eq!(m.technician, tech);
     }
 
+    fn recording(v: f64) -> measure::Analysis {
+        measure::Analysis { values: vec![Some(v); measure::DEFS.len()], ..Default::default() }
+    }
+
     #[test]
     fn duplicate_layers_are_fitted_once() {
         let mut r = Results::new();
         for k in [40u8, 60] {
-            let a = measure::Analysis { values: vec![Some(k as f64); measure::DEFS.len()], ..Default::default() };
-            r.insert((k, 4), a.clone());
-            r.insert((k, 8), a.clone());
-            let mut b = a;
-            b.values[0] = Some(1.0);
-            r.insert((k, 13), b);
+            r.insert((k, 4), recording(k as f64));
+            r.insert((k, 8), recording(k as f64));
+            r.insert((k, 13), recording(1.0));
         }
-        assert_eq!(choose_layers(Some(&r), &[]).unwrap(), vec![8, 13]);
-        assert_eq!(choose_layers(Some(&r), &[4, 8, 13]).unwrap(), vec![8, 13]);
+        assert_eq!(choose_layers(Some(&r), &[]).unwrap().0, vec![8, 13]);
+        let (layers, kept) = choose_layers(Some(&r), &[4, 8, 13]).unwrap();
+        assert_eq!(layers, vec![8, 13]);
+        assert!(!kept.keys().any(|k| k.1 == 4));
         assert!(choose_layers(Some(&r), &[4]).is_ok());
         r.retain(|k, _| k.1 != 13);
-        assert_eq!(choose_layers(Some(&r), &[]).unwrap(), vec![8]);
+        assert_eq!(choose_layers(Some(&r), &[]).unwrap().0, vec![8]);
+    }
+
+    #[test]
+    fn a_layer_shared_at_one_key_keeps_its_other_keys() {
+        // The review's case: mf at 60 and 61, ff at 60 and 62, the same
+        // recording at 60.
+        let mut r = Results::new();
+        r.insert((60, 8), recording(5.0));
+        r.insert((61, 8), recording(6.0));
+        r.insert((60, 13), recording(5.0));
+        r.insert((62, 13), recording(7.0));
+        let (layers, kept) = choose_layers(Some(&r), &[]).unwrap();
+        assert_eq!(layers, vec![8, 13]);
+        let mut keys: Vec<(u8, u8)> = kept.keys().copied().collect();
+        keys.sort();
+        assert_eq!(keys, vec![(60, 13), (61, 8), (62, 13)]);
+    }
+
+    #[test]
+    fn the_strings_free_of_dampers_are_those_the_engine_builds() {
+        let mut m = PianoModel::default();
+        m.damper.highest_note = 86;
+        assert!(undamped(&m, Quality::Full).iter().enumerate().all(|(i, &f)| f == (midi(i) > 86)));
+        // The resonance control moves the dampers' top down to 82.
+        m.macros.resonance = 1.0;
+        let top = m.with_macros().damper.highest_note;
+        assert_eq!(top, 82);
+        let free = undamped(&m, Quality::Full);
+        assert!((83..=86).all(|k| free[idx(k)]));
+        assert!(!free[idx(82)]);
+    }
+
+    /// A synthetic keyboard: each measure linear (and for the unison
+    /// quadratic) in the key's own tables, around an uneven base; the
+    /// undamped keys' unison widths spill into every other key's measures.
+    struct Synthetic {
+        layers: Vec<u8>,
+        free: Vec<bool>,
+        leak: f64,
+    }
+
+    impl Synthetic {
+        fn values(&self, x: &Values, k: u8) -> [Option<f64>; NM] {
+            let i = idx(k);
+            let spill: f64 = (0..N).filter(|&j| self.free[j] && j != i).map(|j| x[1][j]).sum::<f64>() * self.leak;
+            std::array::from_fn(|m| {
+                let odd = ((m % 3) as f64 - 1.0) * if i.is_multiple_of(2) { 2.0 } else { -2.0 };
+                let base = ((i * 7 + m * 3) % 5) as f64 * 0.6 + odd;
+                Some(base + (1.0 + m as f64 * 0.3) * x[0][i] + 2.0 * ((m % 3) as f64 - 1.0) * x[1][i] + 0.5 * (x[1][i] - 0.3).powi(2) + 10.0 * x[2][i] * (m % 2) as f64 - 4.0 * x[3][i] + spill)
+            })
+        }
+    }
+
+    impl Measurer for Synthetic {
+        fn measure(&mut self, x: &Values, keys: &[u8], _: &str) -> Meas {
+            keys.iter().flat_map(|&k| self.layers.iter().map(move |&l| (k, l))).map(|(k, l)| ((k, l), self.values(x, k))).collect()
+        }
+
+        fn measure_each(&mut self, items: &[(u8, Values)], what: &str) -> Vec<Meas> {
+            items.iter().map(|(k, x)| self.measure(x, &[*k], what)).collect()
+        }
+    }
+
+    fn synthetic_search(tables: Vec<Table>, fitted_keys: &[u8], leak: f64, x: &Values) -> (Search<Synthetic>, Meas) {
+        let free: Vec<bool> = (0..N).map(|i| midi(i) > 100).collect();
+        let mut bench = Synthetic { layers: vec![8, 13], free: free.clone(), leak };
+        let all: Vec<u8> = (LOW..=HIGH).collect();
+        let base = bench.measure(x, &all, "");
+        let mut obj = Objective::new(Target::Even, &base, &Meas::new(), &[8, 13]);
+        for (i, r) in obj.rows.iter_mut().enumerate() {
+            if !fitted_keys.contains(&midi(i)) {
+                r.clear();
+            }
+        }
+        let fitted = (0..N).map(|i| obj.fitted(i)).collect();
+        (Search { bench, obj, tables, smooth: 0.0, fitted, undamped: free }, base)
+    }
+
+    #[test]
+    fn a_table_not_retouched_comes_out_as_it_came_in() {
+        // The review's case: blow alone, the reference at 59 and 61, and a
+        // voicing set by hand at 60, between them.
+        let mut x: Values = [[0.0; N]; 4];
+        x[0][idx(60)] = 0.25;
+        x[0][idx(30)] = -0.1;
+        let (mut search, base) = synthetic_search(vec![Table::Blow], &[59, 61], 0.0, &x);
+        let (new, _, _) = search.linear_round(&x, &base, "test", false);
+        assert_eq!(new[0], x[0]);
+        assert_eq!(new[1], x[1]);
+        assert_eq!(new[2], x[2]);
+        assert!(new[3][idx(59)] != 0.0 || new[3][idx(61)] != 0.0);
+        assert!((new[3][idx(60)] - 0.5 * (new[3][idx(59)] + new[3][idx(61)])).abs() <= QUANTUM);
+        let mut v = x;
+        fill_gaps(&mut v, &search.fitted, &[Table::Blow]);
+        assert_eq!(v[0], x[0]);
+    }
+
+    #[test]
+    fn a_round_returns_the_measures_of_the_keyboard_it_keeps() {
+        // The undamped keys' widths leak into every key: the measures a
+        // round hands on must be those of its kept state, not a mix of two
+        // renders. Fitted: every key; the even target, so that some keys
+        // gain from a width and others lose.
+        let keys: Vec<u8> = (LOW..=HIGH).collect();
+        let x: Values = [[0.0; N]; 4];
+        let (mut search, base) = synthetic_search(vec![Table::Unison], &keys, 0.4, &x);
+        // An undamped key whose width helps it (kept), and a damped one whose
+        // width hurts it (put back): the one put back still hears the other.
+        let mut new = x;
+        new[1][idx(105)] = -1.0;
+        new[1][idx(60)] = -1.0;
+        let (m, kept) = search.verify(&x, &base, &mut new, "test");
+        assert_eq!((kept, new[1][idx(105)], new[1][idx(60)]), (1, -1.0, 0.0));
+        let fresh = search.bench.measure(&new, &search.fitted_keys(), "");
+        assert_ne!(m.get(&(60, 8)), base.get(&(60, 8)), "the key put back is not as it was");
+        for k in search.fitted_keys() {
+            for l in [8u8, 13] {
+                assert_eq!(m.get(&(k, l)), fresh.get(&(k, l)), "{}", note_name(k));
+            }
+        }
+        // A whole round, the same.
+        let (new, meas, _) = search.unison_round(&x, &base, "test");
+        let fresh = search.bench.measure(&new, &search.fitted_keys(), "");
+        assert!(search.fitted_keys().iter().all(|&k| meas.get(&(k, 8)) == fresh.get(&(k, 8))));
+        let (new, meas, _) = search.linear_round(&new, &meas, "test", false);
+        let fresh = search.bench.measure(&new, &search.fitted_keys(), "");
+        assert!(search.fitted_keys().iter().all(|&k| meas.get(&(k, 8)) == fresh.get(&(k, 8))));
+    }
+
+    #[test]
+    fn known_retouches_are_recovered_on_a_synthetic_keyboard() {
+        // The base made of a known voicing's effect: the search finds it back.
+        let keys: Vec<u8> = (LOW..=HIGH).collect();
+        let mut x: Values = [[0.0; N]; 4];
+        for i in (0..N).step_by(3) {
+            x[0][i] = 0.3;
+        }
+        let (mut search, base) = synthetic_search(vec![Table::Voicing], &keys, 0.0, &x);
+        let before = search.obj.total(&base);
+        let (new, meas, _) = search.linear_round(&x, &base, "test", false);
+        assert!(search.obj.total(&meas) < before);
+        assert!(new[0].iter().all(|&v| (-0.5..=1.0).contains(&v)));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("piano-retouch-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_output_never_overwrites_the_input() {
+        // The review's case: a preset named technician.toml, its own folder
+        // as the output.
+        let d = scratch("paths");
+        let input = d.join(FRAGMENT);
+        std::fs::write(&input, "[tuning]\na4 = 442.0\n").unwrap();
+        assert!(Outputs::new(&d, Some(&input)).is_err());
+        let input2 = d.join(RETOUCHED);
+        std::fs::write(&input2, "").unwrap();
+        assert!(Outputs::new(&d.join("."), Some(&input2)).is_err());
+        // Elsewhere, any name: two files that never share one.
+        let out = d.join("out");
+        let o = Outputs::new(&out, Some(&input)).unwrap();
+        assert_ne!(o.fragment, o.preset);
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), "[tuning]\na4 = 442.0\n");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_sections_after_the_technician_survive() {
+        let tech = {
+            let mut x: Values = [[0.0; N]; 4];
+            x[3][40] = 0.0625;
+            technician(&Technician::NONE, &x)
+        };
+        let section = fragment(&tech, "new");
+        // An indented header right after the tables.
+        let text = "[technician]\nvoicing = [[60, 0.25]]\n  [damper]\nhighest_note = 72\n";
+        let out = with_section(text, &section);
+        let m: PianoModel = toml::from_str(&out).unwrap();
+        assert_eq!(m.damper.highest_note, 72);
+        assert_eq!(m.technician, tech);
+        // An array of tables after it: its microphone stays.
+        let text = "[technician]\nblow = [\n  [40, 0.1],\n]\n\n[[soundboard.mics]]\nx = 0.5\n";
+        let out = with_section(text, &section);
+        assert!(out.contains("[[soundboard.mics]]\nx = 0.5\n"), "{out}");
+        let t: toml::Table = out.parse().unwrap();
+        assert_eq!(t["soundboard"]["mics"].as_array().map(|a| a.len()), Some(1));
+        // Quoted and dotted keys, a comment on the header, a multi-line
+        // string that holds a header's text, an array whose lines start with
+        // brackets.
+        let text = "[hammer]\nnote = \"\"\"\n[technician]\n\"\"\"\n[ technician ] # here\nvoicing = [\n[60, 0.1],\n]\n[ \"damper\" ]\nhighest_note = 70\n";
+        let out = with_section(text, &section);
+        assert!(out.starts_with("[hammer]\nnote = \"\"\"\n[technician]\n\"\"\"\n[technician]\n# new\n"), "{out}");
+        assert!(out.ends_with("[ \"damper\" ]\nhighest_note = 70\n"), "{out}");
+        let hs = headers(text);
+        assert_eq!(hs.iter().map(|h| (h.line, h.key.join("."))).collect::<Vec<_>>(), vec![(0, "hammer".into()), (4, "technician".into()), (8, "damper".into())]);
+        assert_eq!(parse_header("[[ a . 'b c' ]] # x"), Some((vec!["a".to_string(), "b c".to_string()], true)));
+        assert_eq!(parse_header("[30, 0.5],"), None);
+    }
+
+    #[test]
+    fn the_export_replays_the_model_fitted_or_fails() {
+        let tech = {
+            let mut x: Values = [[0.0; N]; 4];
+            x[0][39] = 0.125;
+            technician(&Technician::NONE, &x)
+        };
+        let section = fragment(&tech, "c");
+        let same = |m: PianoModel| Ok(m);
+        // The default instrument, written whole: its shank's 700 Hz comes
+        // back (a preset without it reads 0, the old presets' rule).
+        let text = piano_host::preset_toml(&PianoModel::default());
+        let expected = PianoModel { technician: tech, ..Default::default() };
+        let full = export(&text, &section, same, &expected).unwrap();
+        let back: PianoModel = toml::from_str(&full).unwrap();
+        assert_eq!(back, expected);
+        let bare: PianoModel = toml::from_str(&section).unwrap();
+        assert_ne!(bare, expected, "the bare section is not the default instrument");
+        // A preset whose technician the text edit cannot reach (a dotted key
+        // at the root): refused, not written wrong.
+        let text = "technician.voicing = [[60, 0.25]]\n";
+        assert!(export(text, &section, same, &expected).is_err());
+        // A parameter that would not come back: refused.
+        let mut other = expected;
+        other.damper.highest_note = 70;
+        let err = export(&piano_host::preset_toml(&PianoModel::default()), &section, same, &other).unwrap_err();
+        assert!(err.contains("damper.highest_note"), "{err}");
     }
 
     #[test]

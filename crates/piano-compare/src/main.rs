@@ -85,8 +85,8 @@ struct Cli {
     /// key on its own).
     #[arg(long, default_value_t = retouch::SMOOTH, requires = "retouch")]
     retouch_smooth: f64,
-    /// With --retouch: folder of the output (technician.toml, the retouched
-    /// preset, report.json, report.md).
+    /// With --retouch: folder of the output (technician.toml, retouched.toml,
+    /// report.json, report.md); never the input preset's own file.
     #[arg(long, value_name = "DIR", default_value = "out/retouch", requires = "retouch")]
     retouch_out: PathBuf,
     /// With --retouch: only measure how far a unison width set on the other
@@ -182,7 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             threads: cli.score_threads,
             isolation: cli.retouch_isolation,
         };
-        return retouch::run(srcs, &spec.model, spec.quality, preset.as_deref(), cache_file, &opts);
+        return retouch::run(srcs, &root, &spec.model, spec.quality, preset.as_deref(), cache_file, &opts);
     }
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([1500.0, 950.0])
