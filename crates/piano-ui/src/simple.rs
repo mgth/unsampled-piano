@@ -17,9 +17,9 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("Listening", &["lid", "space"]),
 ];
 
-/// The compact grid's spacing across, and the room its MIDI button takes at
-/// most ("CC 127", small).
-const COMPACT_GAP: f32 = 6.0;
+/// The grid's spacing across, and the room its MIDI button takes at most
+/// ("CC 127", small).
+const GAP: f32 = 6.0;
 const MIDI_W: f32 = 40.0;
 
 /// What the page's controls did this frame (indices into the registry).
@@ -44,10 +44,10 @@ pub fn ends(label: &str) -> (&str, &str, &str) {
     (name, low, high)
 }
 
-/// The controls as a page, or `compact` beside or under the Model page's
-/// live view: each control's two ends under its slider, no value shown, the
-/// slider as wide as the room left allows.
-pub fn show(ui: &mut Ui, registry: &Registry, values: &[Option<Value>], control: &mut dyn PianoControl, compact: bool) -> Shown {
+/// The controls in the column beside the instrument's view: each control's
+/// two ends under its slider, no value shown, the slider as wide as the room
+/// left allows.
+pub fn show(ui: &mut Ui, registry: &Registry, values: &[Option<Value>], control: &mut dyn PianoControl) -> Shown {
     let mut shown = Shown::default();
     let index = |name: &str| registry.params().iter().position(|p| p.path == format!("macros.{name}"));
     let moved: Vec<usize> =
@@ -57,8 +57,9 @@ pub fn show(ui: &mut Ui, registry: &Registry, values: &[Option<Value>], control:
         "Each control moves a group of parameters together, on top of the preset: at 0 the preset plays as \
          it is. The other pages show the preset's own values, before these controls.",
     )
-    .weak();
-    ui.label(if compact { intro.small() } else { intro });
+    .weak()
+    .small();
+    ui.label(intro);
     ui.add_space(4.0);
     let all = ui.add_enabled(!moved.is_empty(), egui::Button::new("All back to the preset"));
     if all.on_hover_text("Every control back to 0").clicked() {
@@ -68,9 +69,9 @@ pub fn show(ui: &mut Ui, registry: &Registry, values: &[Option<Value>], control:
     }
     ui.add_space(8.0);
 
-    // Compact: what the name, reset, live mark and MIDI columns take, with
-    // the spacing between the five, the rest for the slider.
-    let slider_w = if compact {
+    // What the name, reset, live mark and MIDI columns take, with the
+    // spacing between the five, the rest for the slider.
+    let slider_w = {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let painter = ui.painter();
         let name_w = GROUPS
@@ -79,15 +80,11 @@ pub fn show(ui: &mut Ui, registry: &Registry, values: &[Option<Value>], control:
             .filter_map(|n| index(n))
             .map(|i| painter.layout_no_wrap(ends(&registry.params()[i].meta.label).0.into(), font.clone(), egui::Color32::WHITE).size().x)
             .fold(0.0, f32::max);
-        let others = ui.spacing().interact_size.y + 12.0 + MIDI_W + 4.0 * COMPACT_GAP;
-        (ui.available_width() - name_w - COMPACT_GAP - others).clamp(60.0, 160.0)
-    } else {
-        190.0
+        let others = ui.spacing().interact_size.y + 12.0 + MIDI_W + 4.0 * GAP;
+        (ui.available_width() - name_w - GAP - others).clamp(60.0, 160.0)
     };
-    let columns = if compact { 5 } else { 8 };
-    let grid = egui::Grid::new(("simple", compact)).num_columns(columns);
-    // Compact: no room for the columns' usual least width.
-    let grid = if compact { grid.spacing([COMPACT_GAP, 3.0]).min_col_width(0.0) } else { grid.spacing([8.0, 6.0]) };
+    // No room for the columns' usual least width.
+    let grid = egui::Grid::new("simple").num_columns(5).spacing([GAP, 3.0]).min_col_width(0.0);
     grid.show(ui, |ui| {
         for (k, (title, names)) in GROUPS.iter().enumerate() {
             if k > 0 {
@@ -99,7 +96,7 @@ pub fn show(ui: &mut Ui, registry: &Registry, values: &[Option<Value>], control:
                 let Some(Value::Float(v)) = values[i] else {
                     continue;
                 };
-                row(ui, i, &registry.params()[i], v, control, &mut shown, compact, slider_w);
+                row(ui, i, &registry.params()[i], v, control, &mut shown, slider_w);
                 ui.end_row();
             }
         }
@@ -107,10 +104,8 @@ pub fn show(ui: &mut Ui, registry: &Registry, values: &[Option<Value>], control:
     shown
 }
 
-/// Name, low end, slider, high end, value, reset, live mark, MIDI; when
-/// `compact`, name, slider with its ends under it, reset, live mark, MIDI.
-#[allow(clippy::too_many_arguments)]
-fn row(ui: &mut Ui, i: usize, p: &Param, mut v: f64, control: &mut dyn PianoControl, shown: &mut Shown, compact: bool, slider_w: f32) {
+/// Name, slider with its ends under it, reset, live mark, MIDI.
+fn row(ui: &mut Ui, i: usize, p: &Param, mut v: f64, control: &mut dyn PianoControl, shown: &mut Shown, slider_w: f32) {
     let (name, low, high) = ends(&p.meta.label);
     let text = RichText::new(name);
     let label = ui.add(egui::Label::new(if v != 0.0 { text.color(ui.visuals().strong_text_color()) } else { text }).sense(Sense::click()));
@@ -123,15 +118,12 @@ fn row(ui: &mut Ui, i: usize, p: &Param, mut v: f64, control: &mut dyn PianoCont
         ui.label(RichText::new(&p.path).monospace().weak());
         ui.label(RichText::new("Click for details in the help panel").small().weak());
     });
-    if !compact {
-        ui.label(RichText::new(low).weak());
-    }
 
     // The fill runs over the rail from the centre (the preset) to the
     // handle's edge.
     ui.spacing_mut().slider_width = slider_w;
-    let r = if compact {
-        ui.vertical(|ui| {
+    let r = ui
+        .vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let r = ui.add(egui::Slider::new(&mut v, -1.0..=1.0).show_value(false).step_by(0.01));
             let font = egui::FontId::proportional(10.5);
@@ -142,10 +134,7 @@ fn row(ui: &mut Ui, i: usize, p: &Param, mut v: f64, control: &mut dyn PianoCont
             painter.text(ends.right_center(), egui::Align2::RIGHT_CENTER, high, font, color);
             r
         })
-        .inner
-    } else {
-        ui.add(egui::Slider::new(&mut v, -1.0..=1.0).show_value(false).step_by(0.01))
-    };
+        .inner;
     let rect = r.rect;
     let radius = rect.height() / 2.5;
     let x = |t: f64| rect.left() + radius + (rect.width() - 2.0 * radius) * ((t as f32 + 1.0) / 2.0);
@@ -157,16 +146,11 @@ fn row(ui: &mut Ui, i: usize, p: &Param, mut v: f64, control: &mut dyn PianoCont
     let tick = ui.visuals().weak_text_color();
     ui.painter().line_segment([egui::pos2(x(0.0), y - 0.45 * rect.height()), egui::pos2(x(0.0), y - 0.25 * rect.height())], Stroke::new(1.0, tick));
     widgets::edit(&r, &p.path, Value::Float(v), control);
-    let at = if compact { format!(" ({v:+.2})") } else { String::new() };
-    let r = r.on_hover_text(format!("{low} – preset – {high}{at}; double-click: back to the preset"));
+    let r = r.on_hover_text(format!("{low} – preset – {high} ({v:+.2}); double-click: back to the preset"));
     // The slider senses drags only: a double click is read from the pointer.
     let double = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
     let reset_by_click = double && r.hovered() && v != 0.0;
 
-    if !compact {
-        ui.label(high);
-        ui.label(RichText::new(if v == 0.0 { "0".into() } else { format!("{v:+.2}") }).monospace().weak());
-    }
     let reset = widgets::reset_button(ui, v != 0.0).on_hover_text("Back to the preset (0)");
     if reset.clicked() || reset_by_click {
         widgets::set_once(&p.path, Value::Float(0.0), control);

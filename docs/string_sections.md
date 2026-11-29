@@ -1,8 +1,8 @@
 # The strings in sections
 
-Status as of 2026-11-24. Code: `SoundboardParams::string_sections`, `bridge_place`, `bridge_curve_at` (`soundboard.rs`); the Model page's `key_across` (`model/scene.rs`) and the plate's struts (`model/scene/plate.rs`). Analysis: `piano-render`'s examples `string_sections` and `bridge_mobility_keys`.
+Status as of 2026-11-24. Code: `SoundboardParams::string_sections`, `bridge_place`, `bridge_curve_at` (`soundboard.rs`); the instrument view's `key_across` (`model/scene.rs`) and the plate's struts (`model/scene/plate.rs`). Analysis: `piano-render`'s examples `string_sections` and `bridge_mobility_keys`.
 
-On a real grand the strings do not run evenly from A0 to C8: they stand in blocks, with a gap between two blocks where a bar of the iron frame passes, and the hammers and the dampers are grouped the same way. The model set only the bass apart (its own bridge). It can now place the strings in sections; on the Concert grand that is right for the Model page and **neutral for the sound, by measure**. The Concert grand's preset has them since 2026-11-15, at the user's word; the measures below compare the preset before ("preset") with them.
+On a real grand the strings do not run evenly from A0 to C8: they stand in blocks, with a gap between two blocks where a bar of the iron frame passes, and the hammers and the dampers are grouped the same way. The model set only the bass apart (its own bridge). It can now place the strings in sections; on the Concert grand that is right for the instrument view and **neutral for the sound, by measure**. The Concert grand's preset has them since 2026-11-15, at the user's word; the measures below compare the preset before ("preset") with them.
 
 ## The real layout
 
@@ -38,7 +38,7 @@ Every string's place comes from one function, `SoundboardParams::bridge_point`: 
 
 - the board: where the key's strings drive its modes (each key at its own point up to 6 kHz on the Concert grand), where they hold the bridge and grip its top (`soundboard.structure.strings`, `strings_grip`), and the sympathetic strings' regions;
 - the frame: each key's agraffe faces its bridge point across (`key_across`);
-- the Model page and the plan sketches: strings from the bridge point through the hammers' line to the agraffe; hammers at an even pitch across, the bass's beyond; dampers on the strings; the plate's struts either side of the bass, beside the tenor's lowest string, and two among the treble's strings at a third and two thirds of the way, over a unison's gap.
+- the instrument view and the plan sketches: strings from the bridge point through the hammers' line to the agraffe; hammers at an even pitch across, the bass's beyond; dampers on the strings; the plate's struts either side of the bass, beside the tenor's lowest string, and two among the treble's strings at a third and two thirds of the way, over a unison's gap.
 
 The microphones see the board, not the strings: the strings' places reach them only through the bridge points. The hammers' strike points are a share of each string's length and do not depend on the layout.
 
@@ -51,7 +51,7 @@ The microphones see the board, not the strings: the strings' places reach them o
 - **On the long bridge** the gaps come out of the keys' spacing (`bridge_place`): the two end keys stay where the measured layout has them, each gap counts as its width over the keys' spacing across the strings there (the bridge runs at an angle to the strings: 14 mm across is 33 mm along it at G♯3, 19 mm at D5, 15 mm at G♯6), and each section's keys draw 3 to 4 % closer. The bridge itself does not move: its line, its beam in the board's modes and its heights are built along `bridge_curve_at`, the curve at equal steps.
 - **The break from the bass** (the pair at `main_bridge_from`) parts the hammers only: the two bridges are apart already.
 - **The frame's agraffes** follow the keys.
-- **The Model page**: the hammers' line takes the same gaps out of its pitch (C8 and F2 stay in line with their strings; since the keyboard side was redrawn, below, a grand's action wider than its keys keeps its pitch within a section and the gaps come on top), the bass's block stands its gap further; keys, action and dampers follow their hammers and strings; the plate's struts among the main strings stand in the gaps instead of at the thirds. Static, live, 3D and editor draw the same scene.
+- **The instrument view**: the hammers' line takes the same gaps out of its pitch (C8 and F2 stay in line with their strings; since the keyboard side was redrawn, below, a grand's action wider than its keys keeps its pitch within a section and the gaps come on top), the bass's block stands its gap further; keys, action and dampers follow their hammers and strings; the plate's struts among the main strings stand in the gaps instead of at the thirds. Static, live, 3D and editor draw the same scene.
 
 No sections (the default, and any preset saved before): every key where it was, bit for bit (test `the_sections_part_the_strings_along_the_bridge`; the 88-key renders of the preset reproduce the distance read on main, 8.06).
 
@@ -63,7 +63,7 @@ Where the keys go on the Concert grand (`cargo run --release -p piano-render --e
 | Across the strings (mm, + towards the bass) | +10.9 | −2.0 | +8.4 | −4.5 | +4.8 | −8.1 |
 | Step from the key below, along the bridge (mm; before) | 56.0 (56.7) | 86.4 (53.6) | 22.2 (23.0) | 41.4 (23.1) | 15.7 (16.3) | 30.4 (16.1) |
 
-![The Model page's scene from above, before (top) and with the sections](img/string_sections.png)
+![The instrument view's scene from above, before (top) and with the sections](img/string_sections.png)
 
 ## Does a real grand show the breaks?
 
@@ -216,7 +216,7 @@ What the engine uses of it:
 - **Pins, felts, bearing bars, bar, ridges, the hammers' pitch across: drawing only.** No duplex is modelled (docs/steinway_d_gaps.md, item 12); the engine has no place across for the hammers.
 - Other presets: `capo_bar` and `dodge` are off and `width_bass` is 0 by default and in any preset saved before them; `place_of` is then `place` and every pad `width` long (test `the_dampers_rest_a_fixed_distance_behind_the_strike`).
 
-What changed for every grand on the Model page, not only the Concert grand: a string is drawn with the engine's length from its agraffe to its hammer (it kept the strike's share of the string as drawn, which put the D's treble agraffes 2 cm in front of the hammers for 4 mm); the dampers stand the engine's distance behind the hammers; the plate's bar lies in front of the hammers, where it was drawn between the hammers and the dampers; pins, felt and ridges as above. An upright's are as they were.
+What changed for every grand in the instrument view, not only the Concert grand: a string is drawn with the engine's length from its agraffe to its hammer (it kept the strike's share of the string as drawn, which put the D's treble agraffes 2 cm in front of the hammers for 4 mm); the dampers stand the engine's distance behind the hammers; the plate's bar lies in front of the hammers, where it was drawn between the hammers and the dampers; pins, felt and ridges as above. An upright's are as they were.
 
 ### The dampers as long as the D's
 
@@ -309,7 +309,7 @@ Still not like the photograph:
 
 ## Verdict
 
-The sections are the instrument's real geometry, and the Model page is truer with them. For the sound they are neutral by measure: the mobility at the bridge, the levels and decays key by key, the evenness over 88 keys, the distance, the bench and the bass tables all stay within what moving the bridge points by a centimetre redraws, and the real grand shows no mark of the bars either.
+The sections are the instrument's real geometry, and the instrument view is truer with them. For the sound they are neutral by measure: the mobility at the bridge, the levels and decays key by key, the evenness over 88 keys, the distance, the bench and the bass tables all stay within what moving the bridge points by a centimetre redraws, and the real grand shows no mark of the bars either.
 
 ## Not verified
 

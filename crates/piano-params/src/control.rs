@@ -26,18 +26,18 @@ pub trait PianoControl {
         None
     }
     /// What the engine is doing now (keys, dampers, string energies, board
-    /// motion), for the model page's live view; None when the host does
+    /// motion), for the interface's live view; None when the host does
     /// not report it.
     fn observe(&self) -> Option<piano_core::Observation> {
         None
     }
-    /// A key played from the interface (the model page's keys): a
+    /// A key played from the interface (the live view's keys): a
     /// `velocity` of 1–127 strikes `note`, 0 lets it go. Nothing where the
     /// host gives no way to the engine.
     fn play(&mut self, note: u8, velocity: u8) {
         let _ = (note, velocity);
     }
-    /// A pedal held down from the interface (the model page's pedals), or
+    /// A pedal held down from the interface (the live view's pedals), or
     /// let go: MIDI controller `cc` (64 sustain, 66 middle, 67 soft). Held,
     /// it stays down whatever the controller says; let go, the
     /// controller's own value applies again ([`piano_core::Event::Hold`]).

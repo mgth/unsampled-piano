@@ -20,6 +20,18 @@ pub fn label<'a>(p: &'a Param, model: &PianoModel) -> std::borrow::Cow<'a, str> 
     }
 }
 
+/// What a parameter's row takes beside its name and its slider: the value's
+/// box, reset, live mark, MIDI button and the spacing between the columns.
+const ROW_REST: f32 = 180.0;
+
+/// Sets the sliders of the rows named `labels` as wide as the column leaves
+/// them after the longest name.
+pub(crate) fn fit_sliders(ui: &mut Ui, labels: impl Iterator<Item = String>) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let name_w = labels.map(|l| ui.painter().layout_no_wrap(l, font.clone(), egui::Color32::WHITE).size().x).fold(0.0, f32::max);
+    ui.spacing_mut().slider_width = (ui.available_width() - name_w - ROW_REST).clamp(60.0, 240.0);
+}
+
 /// One grid row: label, value, reset, kind. Edits go to `control` as a
 /// gesture (a drag is one begin/end pair; typed values are a whole one).
 /// Returns what the name and the value did (see [`Row`]).

@@ -63,7 +63,7 @@ pub struct FrameParams {
     pub coupling: f64,
     /// A capo d'astro bar: from the key `capo_from` up the strings have no
     /// agraffes, they pass under a bar cast in the frame, over bearing bars
-    /// in front of it. The Model page draws it; the engine holds every
+    /// in front of it. The interface's view draws it; the engine holds every
     /// string's far end the same way, agraffe or bar. Off by default, and
     /// in a preset saved before it existed: agraffes on every key.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -81,8 +81,8 @@ pub struct FrameParams {
     /// The bearing bars in front of the capo bar: one to each group of
     /// `duplex_group` unisons from their section's lowest, straight and
     /// slanted, `duplex_far` metres in front of the capo at the group's
-    /// lowest key and `duplex_near` at its highest. The Model page draws
-    /// them there; they are the short lengths of `duplex`.
+    /// lowest key and `duplex_near` at its highest. The interface's view
+    /// draws them there; they are the short lengths of `duplex`.
     #[cfg_attr(feature = "serde", serde(default = "duplex_group"))]
     pub duplex_group: u8,
     #[cfg_attr(feature = "serde", serde(default = "duplex_far"))]

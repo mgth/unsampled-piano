@@ -35,7 +35,7 @@ Bass bridge (default since 2026-10-30): where the IRCAM Steinway D's lies, in pr
 
 A first layout placed the bass bridge by the strings' lengths instead: each string reached its point on the bridge from its key's place at the agraffes with its speaking length to within 2 mm. The bridge then ran straight from (0.635, 0.464) to (0.812, 0.745), with the strings crossing at 13–19°, 21 mm apart. With agraffes only 3 cm in front of the board that layout is no more real than the D's (below), and it sounds worse on the bench.
 
-On the Model page the keyboard now keeps its real width (1.23 m): C8 and the main bridge's lowest key line up with their bridge points, and the bass keys go on beyond.
+In the instrument view the keyboard keeps its real width (1.23 m): C8 and the main bridge's lowest key line up with their bridge points, and the bass keys go on beyond.
 
 `bass_bridge_bow` (m, 0.034 by default, 0 for a straight bridge) bends the bass bridge into an arc of a circle through its two ends, with the keys at equal steps along it; positive values bow it towards the tail.
 
@@ -83,7 +83,7 @@ The bass bridge at the D's place, scaled to the model's board: ends (0.553, 0.56
 
 Its A0 end, as far back as the old one, recovers part of A0–E1. Its upper end, as far forward as on the D, leaves F1–G#2 as dark as with the bridge placed by length. The best bass on the bench, the old ends bowed towards the tail, puts the whole bridge further back than the D has it. The bench's preference is not the real geometry's: something else in the board drives it, which these runs do not identify.
 
-Seen from above (Model page, 3D), the bench's best puts the bass bridge in the back of the board towards the bentside: its G#2 end at 60 % of the width from the spine, the bass strings crossing the whole tenor at 19–21°, and 12–16 cm longer than the scale's. Nothing in it is impossible, but no real grand found looks like it, and a piano built that way would have other bass strings. The D's proportions look like the D, with strings at 12–15°.
+Seen from above (instrument view, 3D), the bench's best puts the bass bridge in the back of the board towards the bentside: its G#2 end at 60 % of the width from the spine, the bass strings crossing the whole tenor at 19–21°, and 12–16 cm longer than the scale's. Nothing in it is impossible, but no real grand found looks like it, and a piano built that way would have other bass strings. The D's proportions look like the D, with strings at 12–15°.
 
 Since 2026-10-30 the register measures take the channels' powers instead of their sum: the default scores 1.12 against 1.10 before the break moved, with the same ranking of the variants (docs/bench.md, "Channel power for the register measures").
 

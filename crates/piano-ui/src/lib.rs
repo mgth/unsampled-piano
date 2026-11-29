@@ -19,7 +19,7 @@ use egui::{RichText, Ui};
 use piano_core::params::PianoModel;
 use piano_params::{PianoControl, Registry};
 
-use sections::{section_of, View, SECTIONS};
+use sections::{section_of, Section, View, SECTIONS};
 pub use widgets::show as format_value;
 
 /// The author's page for support.
@@ -32,8 +32,28 @@ const HOST_PAGE: usize = usize::MAX - 1;
 /// Page index of the instrument's model ([`model::ModelView`]).
 const MODEL_PAGE: usize = usize::MAX - 2;
 
-/// Width of the help panel as it opens.
-const HELP_WIDTH: f32 = 280.0;
+/// Width of the column beside the view as it opens (the page chosen, the
+/// help under it), the least it narrows to, and the least it leaves the
+/// view.
+const SIDE_WIDTH: f32 = 460.0;
+const SIDE_MIN_WIDTH: f32 = 320.0;
+const VIEW_MIN_WIDTH: f32 = 260.0;
+/// Height of the help, under the page, before it was first laid out.
+const HELP_HEIGHT: f32 = 40.0;
+
+/// The least the help leaves the page above it, and the page's figures
+/// leave its parameters.
+const PAGE_MIN_HEIGHT: f32 = 200.0;
+const ROWS_MIN_HEIGHT: f32 = 110.0;
+
+/// Takes `wanted` as the height a part of the column gets on the next
+/// frame, drawn at once when it changed.
+fn fit(ui: &Ui, height: &mut f32, wanted: f32) {
+    if (*height - wanted).abs() > 0.5 {
+        *height = wanted;
+        ui.ctx().request_repaint();
+    }
+}
 
 /// A page the host adds to the interface, listed last: the standalone
 /// player's audio and MIDI settings (a plugin's host handles those).
@@ -58,11 +78,16 @@ pub struct PianoUi {
     search: String,
     /// Parameter whose help is shown (registry index).
     about: Option<usize>,
-    /// The help panel shown: it stays, whatever is shown in it, so that the
-    /// pages keep their width. Only its button in the top bar closes and
-    /// opens it.
+    /// The help shown under the page, as high as what it tells. Only its
+    /// button in the top bar closes and opens it.
     help_open: bool,
-    /// The help panel as last drawn, and its button.
+    /// The column beside the view as last drawn.
+    side_shown: Option<egui::Rect>,
+    /// What the help and the page's figures take in height, as last laid
+    /// out: each gets that much of the column, as far as it has it.
+    help_height: f32,
+    figures_height: f32,
+    /// The help as last drawn, and its button.
     help_shown: Option<egui::Rect>,
     help_button: Option<egui::Rect>,
     /// The temperament wheel as last drawn (Tuning page).
@@ -152,11 +177,14 @@ impl PianoUi {
         Self {
             registry,
             section,
-            // The instrument as it plays, the musician's controls beside it.
-            page: MODEL_PAGE,
+            // The musician's controls, beside the instrument as it plays.
+            page: 0,
             search: String::new(),
             about: None,
             help_open: true,
+            side_shown: None,
+            help_height: HELP_HEIGHT,
+            figures_height: 0.0,
             help_shown: None,
             help_button: None,
             wheel_shown: None,
@@ -336,7 +364,7 @@ impl PianoUi {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     let help = ui.toggle_value(&mut self.help_open, "Help");
                     self.help_button = Some(help.rect);
-                    help.on_hover_text("The panel on the right telling what the control last moved or clicked does");
+                    help.on_hover_text("Under the page, what the control last moved or clicked does");
                     let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
                     ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                         ui.heading("Unsampled Piano");
@@ -418,7 +446,7 @@ impl PianoUi {
             ui.add_space(6.0);
             if ui
                 .selectable_label(self.page == MODEL_PAGE && self.search.is_empty(), "Model")
-                .on_hover_text("The instrument as the model builds it: static, live, or edited on its plan")
+                .on_hover_text("The instrument in numbers, what it does now as it plays, or its geometry to edit on the plan")
                 .clicked()
             {
                 self.page = MODEL_PAGE;
@@ -457,49 +485,99 @@ impl PianoUi {
             });
         });
 
+        // Beside the view: the page chosen, the help under it. No wider
+        // than leaves the view its room.
+        let widest = (ui.available_width() - VIEW_MIN_WIDTH).max(SIDE_MIN_WIDTH);
         self.help_shown = None;
-        if self.help_open {
-            let panel = egui::Panel::right("piano-about").resizable(true).default_size(HELP_WIDTH).min_size(220.0).show(ui, |ui| {
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    // Laid out in a child the panel does not size itself on:
-                    // egui may wrap a text a hair wider than the column (a
-                    // heading wrapped after the live mark, a long word), and
-                    // the panel would grow by that much with each one.
-                    let width = ui.available_width();
-                    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).layout(*ui.layout()));
-                    match self.about {
-                        Some(i) => {
-                            let p = &self.registry.params()[i];
-                            widgets::about(&mut inner, p, piano_params::get(&model, &p.path), &model, &mut self.key);
+        let side = egui::Panel::right("piano-side").resizable(true).default_size(SIDE_WIDTH.min(widest)).size_range(SIDE_MIN_WIDTH..=widest).show(ui, |ui| {
+            if self.help_open {
+                // As high as what it tells, so that it reads without
+                // scrolling, as far as the page keeps some room above it.
+                let height = self.help_height.min((ui.available_height() - PAGE_MIN_HEIGHT).max(HELP_HEIGHT));
+                let panel = egui::Panel::bottom("piano-about").resizable(false).exact_size(height).frame(egui::Frame::NONE).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("piano-about").auto_shrink(false).min_scrolled_height(0.0).show(ui, |ui| {
+                        ui.add_space(6.0);
+                        // Laid out in a child the panel does not size itself on:
+                        // egui may wrap a text a hair wider than the column (a
+                        // heading wrapped after the live mark, a long word), and
+                        // the panel would grow by that much with each one.
+                        let width = ui.available_width();
+                        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).layout(*ui.layout()));
+                        match self.about {
+                            Some(i) => {
+                                let p = &self.registry.params()[i];
+                                widgets::about(&mut inner, p, piano_params::get(&model, &p.path), &model, &mut self.key);
+                            }
+                            None => {
+                                inner.label(RichText::new("Move a control or click its name to read here what it does.").weak());
+                            }
                         }
-                        None => {
-                            inner.label(RichText::new("Move a control or click its name to read here what it does.").weak());
+                        ui.allocate_space(egui::vec2(width, inner.min_rect().height()));
+                        fit(ui, &mut self.help_height, 6.0 + inner.min_rect().height() + 6.0);
+                    });
+                });
+                self.help_shown = Some(panel.response.rect);
+            }
+            // The page's sketches and curves, in a room of their own above
+            // its parameters: these scroll under them.
+            if let Some(s) = self.figured() {
+                let column = ui.max_rect().height();
+                let height = self.figures_height.min(column * 0.4).min((ui.available_height() - ROWS_MIN_HEIGHT).max(0.0));
+                egui::Panel::top("piano-figures").resizable(false).exact_size(height).frame(egui::Frame::NONE).show(ui, |ui| {
+                    let area = egui::ScrollArea::vertical().id_salt("piano-figures").auto_shrink(false).min_scrolled_height(0.0).show(ui, |ui| {
+                        ui.add_space(4.0);
+                        ui.heading(s.title);
+                        let drawn: &[sketches::Sketch] = match s.view {
+                            View::Sketches(list) => list,
+                            _ => &[],
+                        };
+                        self.figures(ui, drawn, s.curves, control, &model);
+                        ui.add_space(4.0);
+                    });
+                    fit(ui, &mut self.figures_height, area.content_size.y);
+                });
+            }
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                // A scope of its own: the help opening under it must not
+                // shift its widgets' ids (a slider being dragged would let go).
+                ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::NULL.with("piano-central")), |ui| {
+                    // Scrolled across too: a page wider than the column must
+                    // not widen it.
+                    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                        ui.add_space(4.0);
+                        if self.page == MIDI_PAGE && self.search.is_empty() {
+                            self.midi_page(ui, control);
+                        } else if self.page == MODEL_PAGE && self.search.is_empty() {
+                            self.model_page(ui, control, &model);
+                        } else if let (HOST_PAGE, true, Some(h)) = (self.page, self.search.is_empty(), self.host_page.as_mut()) {
+                            h.show(ui);
+                        } else {
+                            self.page(ui, control, &model);
                         }
-                    }
-                    ui.allocate_space(egui::vec2(width, inner.min_rect().height()));
+                    });
                 });
             });
-            self.help_shown = Some(panel.response.rect);
-        }
+        });
+        self.side_shown = Some(side.response.rect);
 
+        // The instrument, in sight whatever the page.
         egui::CentralPanel::default().show(ui, |ui| {
-            // A scope of its own: the help panel opening beside it must not
-            // shift its widgets' ids (a slider being dragged would let go).
-            ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::NULL.with("piano-central")), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::NULL.with("piano-view")), |ui| {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    if self.page == MIDI_PAGE && self.search.is_empty() {
-                        self.midi_page(ui, control);
-                    } else if self.page == MODEL_PAGE && self.search.is_empty() {
-                        self.model_page(ui, control, &model);
-                    } else if let (HOST_PAGE, true, Some(h)) = (self.page, self.search.is_empty(), self.host_page.as_mut()) {
-                        h.show(ui);
-                    } else {
-                        self.page(ui, control, &model);
+                    let lit = self.hovered.and_then(|i| sketches::locate(&self.registry.params()[i].path)).map_or(&[][..], |(_, parts)| parts);
+                    if let Some(page) = self.model.show(ui, control, &model, &self.registry, self.key, lit) {
+                        self.open_page(page);
                     }
                 });
             });
         });
+    }
+
+    /// The section shown when it has sketches or curves: they go above its
+    /// parameters.
+    fn figured(&self) -> Option<&'static Section> {
+        let s = SECTIONS.get(self.page).filter(|_| self.search.is_empty())?;
+        (matches!(s.view, View::Sketches(list) if !list.is_empty()) || !s.curves.is_empty()).then_some(s)
     }
 
     fn page(&mut self, ui: &mut Ui, control: &mut dyn PianoControl, model: &PianoModel) {
@@ -517,11 +595,11 @@ impl PianoUi {
             })
             .collect();
 
-        if !searching {
+        if !searching && self.figured().is_none() {
             let s = &SECTIONS[self.page.min(SECTIONS.len() - 1)];
             ui.heading(s.title);
             if s.view == View::Simple {
-                let shown = simple::show(ui, &self.registry, &values, control, false);
+                let shown = simple::show(ui, &self.registry, &values, control);
                 if let Some(i) = shown.clicked {
                     self.about = Some(i);
                 }
@@ -535,25 +613,18 @@ impl PianoUi {
                 self.mics.show(ui, control, model);
                 ui.add_space(8.0);
             }
-            let drawn: &[sketches::Sketch] = match s.view {
-                View::Sketches(list) => list,
-                _ => &[],
-            };
-            if !drawn.is_empty() || !s.curves.is_empty() {
-                self.figures(ui, drawn, s.curves, control, model);
-            }
             ui.add_space(8.0);
-        } else if shown.is_empty() {
+        } else if searching && shown.is_empty() {
             ui.label("No parameter matches.");
         }
 
-        ui.spacing_mut().slider_width = 240.0;
         // One grid for the page (aligned columns), a header row per
         // sub-section (the path before the last '.'), switches first.
         let params = self.registry.params();
         let group = |i: usize| params[i].path.rsplit_once('.').map(|(g, _)| g);
         let mut shown = shown;
         shown.sort_by_key(|&i| (group(i), !matches!(params[i].default, piano_params::Value::Bool(_)), &params[i].path));
+        widgets::fit_sliders(ui, shown.iter().map(|&i| widgets::label(&params[i], model).into_owned()));
         let mut hovered = None;
         egui::Grid::new(("params", self.page, searching)).num_columns(5).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
             let mut last = None;
@@ -585,11 +656,11 @@ impl PianoUi {
         self.hovered = hovered;
     }
 
+    /// The Model page: what goes with the view's mode.
     fn model_page(&mut self, ui: &mut Ui, control: &mut dyn PianoControl, model: &PianoModel) {
         ui.heading("Model");
         let values = self.registry.read(model);
-        let lit = self.hovered.and_then(|i| sketches::locate(&self.registry.params()[i].path)).map_or(&[][..], |(_, parts)| parts);
-        let (shown, open) = self.model.show(ui, control, model, &self.registry, &values, self.key, lit);
+        let shown = self.model.side(ui, control, model, &self.registry, &values);
         if let Some(i) = shown.clicked {
             self.about = Some(i);
         }
@@ -597,9 +668,6 @@ impl PianoUi {
             self.about = shown.touched;
         }
         self.hovered = shown.hovered;
-        if let Some(page) = open {
-            self.open_page(page);
-        }
     }
 
     /// A page's sketches and curves, packed in rows: sketches 380 px wide,
@@ -989,10 +1057,13 @@ mod slider_tests {
         let mut control = MockControl::new(PianoModel::default());
         frame(&mut ui, &mut control, &ctx, vec![]);
         frame(&mut ui, &mut control, &ctx, vec![]);
-        // Down the sliders' column until the pointer is on one.
-        let at = (300..800)
+        // Down the middle of the column beside the view until the pointer
+        // is on a slider.
+        let side = ui.side_shown.expect("the page beside the view");
+        let x = side.center().x;
+        let at = (side.top() as i32..side.bottom() as i32)
             .step_by(4)
-            .map(|y| Pos2::new(500.0, y as f32))
+            .map(|y| Pos2::new(x, y as f32))
             .find(|&p| {
                 frame(&mut ui, &mut control, &ctx, vec![Event::PointerMoved(p)]);
                 frame(&mut ui, &mut control, &ctx, vec![]);
@@ -1133,23 +1204,28 @@ mod slider_tests {
     }
 
     /// The interface opens on the instrument playing, in 3D's realistic
-    /// look, the musician's controls beside it and the help panel beside
-    /// them: a slider follows the pointer step by step, its help shown as
-    /// it moves.
+    /// look, the Simple page's controls in the column beside it and the
+    /// help under them, in the same column: a slider follows the pointer
+    /// step by step, its help shown as it moves.
     #[test]
     fn it_opens_on_the_live_view_with_the_controls_beside() {
         let ctx = egui::Context::default();
         let mut ui = PianoUi::new(None);
-        assert_eq!((ui.page, ui.model.mode, ui.model.realistic), (MODEL_PAGE, model::Mode::Live, true));
+        assert_eq!((ui.page, ui.model.mode, ui.model.realistic), (0, model::Mode::Live, true));
+        assert_eq!(SECTIONS[0].title, "Simple");
         let mut control = MockControl::new(PianoModel::default());
         frame(&mut ui, &mut control, &ctx, vec![]);
         frame(&mut ui, &mut control, &ctx, vec![]);
-        let (column, help) = (ui.model.side_shown.expect("the controls beside the view"), ui.help_shown.expect("the help panel"));
-        assert!(column.right() <= help.left(), "{column:?} under {help:?}");
+        let (column, help) = (ui.side_shown.expect("the controls beside the view"), ui.help_shown.expect("the help panel"));
+        assert!((column.width() - SIDE_WIDTH).abs() < 2.0 && column.right() <= 1100.0, "the column at the right: {column:?}");
+        assert!(help.top() > column.top() + 100.0 && help.bottom() <= column.bottom() + 1.0, "{help:?} under the page in {column:?}");
+        // Across the column, inside its margins.
+        let inset = |a: f32, b: f32| (0.0..=12.0).contains(&(a - b));
+        assert!(inset(help.left(), column.left()) && inset(column.right(), help.right()), "{help:?} across {column:?}");
         assert!(ui.about.is_none());
         // A control's slider, from its right end: the first thing met
-        // there that lights the control.
-        let at = (100..800)
+        // there, above the help, that lights the control.
+        let at = (column.top() as i32..help.top() as i32)
             .step_by(4)
             .find_map(|y| {
                 (column.left() as i32..column.right() as i32).rev().step_by(4).map(|x| Pos2::new(x as f32, y as f32)).find(|&p| {
@@ -1166,12 +1242,16 @@ mod slider_tests {
         }
         assert!(seen[5] < seen[0] - 0.3, "{path}: {seen:?}");
         assert_eq!(about, Some(i));
-        assert_eq!(ui.help_shown, Some(help), "the panel did not move");
+        // The help grew to what it tells, from the foot of the column.
+        let now = ui.help_shown.unwrap();
+        assert_eq!((now.left(), now.right(), now.bottom()), (help.left(), help.right(), help.bottom()));
+        assert!(now.height() > help.height(), "{now:?} after {help:?}");
     }
 
     /// Down to the smallest window, with the shipped presets in the bar and
-    /// a message after them, the Help button stays in sight; and the Live
-    /// controls, beside the view or under it, stay clear of the panel.
+    /// a message after them, the Help button stays in sight; the column
+    /// beside the view stays in the window, leaving the view its room, and
+    /// the help stays in the column.
     #[test]
     fn narrow_windows_keep_help_and_the_controls_in_reach() {
         let presets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets");
@@ -1187,15 +1267,21 @@ mod slider_tests {
             }
             let help = ui.help_button.unwrap();
             assert!(help.right() <= width && help.left() >= 0.0, "{width}: Help at {help:?}");
-            let (controls, panel) = (ui.model.side_shown.unwrap(), ui.help_shown.unwrap());
+            let (side, panel) = (ui.side_shown.unwrap(), ui.help_shown.unwrap());
             // The bar wraps over a few lines at most.
-            assert!(panel.top() < 120.0, "{width}: the bar comes down to {}", panel.top());
-            assert!(controls.right() <= panel.left(), "{width}: {controls:?} under the panel {panel:?}");
+            assert!(side.top() < 120.0, "{width}: the bar comes down to {}", side.top());
+            assert!(side.right() <= width + 1.0 && side.width() >= SIDE_MIN_WIDTH - 1.0, "{width}: the column at {side:?}");
+            // Left of the column, the page list (its 140-point search field)
+            // and the view, which keeps about its least width (less the
+            // panels' margins).
+            assert!(side.left() >= 140.0 + VIEW_MIN_WIDTH - 20.0, "{width}: the column at {side:?} leaves the view too little");
+            assert!(side.contains_rect(panel.shrink(1.0)) && panel.top() > side.top() + 60.0, "{width}: the help {panel:?} out of the column {side:?}");
         }
     }
 
-    /// The Editor's columns follow the page's width: its slider moves step
-    /// by step as well, its help shown as it moves.
+    /// The Editor's geometry rows, in the column beside its plan, follow
+    /// the column's width: their slider moves step by step as well, its
+    /// help shown as it moves.
     #[test]
     fn a_slider_in_the_editor_shows_its_help_as_it_moves() {
         let ctx = egui::Context::default();
@@ -1204,12 +1290,13 @@ mod slider_tests {
         let mut control = MockControl::new(PianoModel::default());
         frame(&mut ui, &mut control, &ctx, vec![]);
         frame(&mut ui, &mut control, &ctx, vec![]);
-        // From the right: a row's slider before its name.
-        let right = ui.help_shown.unwrap().left() as i32;
-        let at = (100..800)
+        // From the column's right: a row's slider before its name, above
+        // the help.
+        let (side, help) = (ui.side_shown.unwrap(), ui.help_shown.unwrap());
+        let at = (side.top() as i32..help.top() as i32)
             .step_by(4)
             .find_map(|y| {
-                (300..right).rev().step_by(4).map(|x| Pos2::new(x as f32, y as f32)).find(|&p| {
+                (side.left() as i32..side.right() as i32).rev().step_by(4).map(|x| Pos2::new(x as f32, y as f32)).find(|&p| {
                     frame(&mut ui, &mut control, &ctx, vec![Event::PointerMoved(p)]);
                     ui.hovered.is_some()
                 })
@@ -1222,8 +1309,9 @@ mod slider_tests {
         assert!(seen.windows(2).all(|p| p[1] <= p[0]) && seen[5] < seen[0], "{path}: {seen:?}");
     }
 
-    /// Whatever it tells, the help panel keeps its width; and closed, only
-    /// its button brings it back.
+    /// Whatever it tells, the help stays at the foot of the column, across
+    /// it, the page keeping its room above it; and closed, only its button brings it
+    /// back.
     #[test]
     fn the_help_panel_stays_until_its_button_closes_it() {
         let ctx = egui::Context::default();
@@ -1233,17 +1321,23 @@ mod slider_tests {
         frame(&mut ui, &mut control, &ctx, vec![]);
         frame(&mut ui, &mut control, &ctx, vec![]);
         let help = ui.help_shown.expect("open, with nothing to tell yet");
-        assert_eq!(help.width().round(), HELP_WIDTH.round());
+        let side = ui.side_shown.unwrap();
+        // Across the column, inside its margins.
+        assert!(help.width() <= side.width() && help.width() > side.width() - 24.0, "{help:?} across {side:?}");
         for i in 0..ui.registry.params().len() {
             ui.about = Some(i);
             frame(&mut ui, &mut control, &ctx, vec![]);
-            // Twice: a width grown would show as the panel's left edge.
+            // Twice: a size grown would show on the next frame.
             frame(&mut ui, &mut control, &ctx, vec![]);
-            assert_eq!(ui.help_shown, Some(help), "{}", ui.registry.params()[i].path);
+            let now = ui.help_shown.unwrap();
+            let path = &ui.registry.params()[i].path;
+            assert_eq!((now.left(), now.right(), now.bottom()), (help.left(), help.right(), help.bottom()), "{path}");
+            assert!(now.top() >= side.top() + PAGE_MIN_HEIGHT, "{path}: {now:?} in {side:?}");
+            assert_eq!(ui.side_shown, Some(side), "{path}");
         }
         // Its button, at the right of the top bar.
         let click = |ui: &mut PianoUi, control: &mut MockControl| {
-            let at = Pos2::new(1075.0, 16.0);
+            let at = ui.help_button.expect("the Help button").center();
             let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
             frame(ui, control, &ctx, vec![Event::PointerMoved(at)]);
             frame(ui, control, &ctx, vec![button(true)]);
@@ -1268,10 +1362,12 @@ mod slider_tests {
         let mut control = MockControl::new(PianoModel::default());
         frame(&mut ui, &mut control, &ctx, vec![]);
         frame(&mut ui, &mut control, &ctx, vec![]);
-        // Across the page until the pointer is on a control's slider.
-        let at = (100..800)
+        // Across the page, in the column beside the view, until the
+        // pointer is on a control's slider.
+        let side = ui.side_shown.expect("the page beside the view");
+        let at = (side.top() as i32..side.bottom() as i32)
             .step_by(4)
-            .flat_map(|y| (200..700).step_by(20).map(move |x| Pos2::new(x as f32, y as f32)))
+            .flat_map(|y| (side.left() as i32..side.right() as i32).step_by(20).map(move |x| Pos2::new(x as f32, y as f32)))
             .find(|&p| {
                 frame(&mut ui, &mut control, &ctx, vec![Event::PointerMoved(p)]);
                 frame(&mut ui, &mut control, &ctx, vec![]);
