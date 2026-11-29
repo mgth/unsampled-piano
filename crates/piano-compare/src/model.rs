@@ -43,14 +43,20 @@ pub struct ModelSpec {
     pub release_dir: PathBuf,
 }
 
+/// An instrument as the bench hears it: [`LISTENING`] laid over it.
+pub fn with_listening(root: &Path, mut model: PianoModel) -> Result<PianoModel, String> {
+    for l in LISTENING {
+        model = piano_host::load_listening(&root.join(l), &model)?;
+    }
+    Ok(model)
+}
+
 pub fn load(root: &Path, preset: Option<&Path>, quality: Quality, cache: &Path) -> Result<ModelSpec, String> {
     let mut model = match preset {
         Some(p) => piano_host::load_preset(p)?,
         None => PianoModel::default(),
     };
-    for l in LISTENING {
-        model = piano_host::load_listening(&root.join(l), &model)?;
-    }
+    model = with_listening(root, model)?;
     let velocities: Vec<u8> = crate::sources::LAYERS.iter().map(|l| l.2).collect();
     let key = format!(
         "{}\nengine {}\nprotocol {PROTOCOL} sr {SR} hold {HOLD} tail {TAIL} block {BLOCK} velocities {velocities:?}",
@@ -78,7 +84,12 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(spec: &ModelSpec) -> Self {
-        Self { inst: Arc::new(spec.quality.instrument(&spec.model, SR as f64)), quality: spec.quality }
+        Self::from_model(&spec.model, spec.quality)
+    }
+
+    /// The same for a model held in memory (a preset with retouched keys).
+    pub fn from_model(model: &PianoModel, quality: Quality) -> Self {
+        Self { inst: Arc::new(quality.instrument(model, SR as f64)), quality }
     }
 
     /// Stereo channels of one note, held [`HOLD`] s.

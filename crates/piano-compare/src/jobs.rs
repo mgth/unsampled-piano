@@ -159,24 +159,45 @@ fn do_analyse(job: Job) -> Done {
 
 /// Nice 19 for this thread (and the threads it starts); a renderer is also
 /// kept to half the machine's cores (the engine builds on several threads).
-fn low_priority(pin: bool) {
+/// The window's workers and the headless modes' (`--score`, `--retouch`)
+/// all run under it. Called again under a mask it set, or under one the
+/// user set (`taskset`), it never widens it ([`pinned`]).
+pub fn low_priority(pin: bool) {
     #[cfg(target_os = "linux")]
     unsafe {
         let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
         libc::setpriority(libc::PRIO_PROCESS, tid, 19);
-        let n = std::thread::available_parallelism().map_or(1, |n| n.get());
-        if pin && n >= 16 {
-            // The upper half of the physical cores and their SMT siblings
-            // (8-15 and 24-31 on 32 threads).
-            let mut set: libc::cpu_set_t = std::mem::zeroed();
-            for c in (n / 4..n / 2).chain(3 * n / 4..n) {
-                libc::CPU_SET(c, &mut set);
+        // The machine's processors, not `available_parallelism`, which counts
+        // only those of the mask already set.
+        let n = libc::sysconf(libc::_SC_NPROCESSORS_ONLN).max(1) as usize;
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        if pin && libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 {
+            let limit = n.min(libc::CPU_SETSIZE as usize);
+            let current: Vec<usize> = (0..limit).filter(|&c| libc::CPU_ISSET(c, &set)).collect();
+            let want = pinned(n, &current);
+            if want != current {
+                let mut new: libc::cpu_set_t = std::mem::zeroed();
+                for c in want {
+                    libc::CPU_SET(c, &mut new);
+                }
+                libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &new);
             }
-            libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
         }
     }
     #[cfg(not(target_os = "linux"))]
     let _ = pin;
+}
+
+/// The processors a renderer keeps, out of `current` on a machine of `n`:
+/// the upper half of the physical cores and their SMT siblings (8-15 and
+/// 24-31 on 32), those of them that `current` allows; `current` itself when
+/// the machine is small or none of them is allowed (a mask the user chose).
+pub(crate) fn pinned(n: usize, current: &[usize]) -> Vec<usize> {
+    if n < 16 {
+        return current.to_vec();
+    }
+    let half: Vec<usize> = current.iter().copied().filter(|&c| (n / 4..n / 2).contains(&c) || (3 * n / 4..n).contains(&c)).collect();
+    if half.is_empty() { current.to_vec() } else { half }
 }
 
 /// Identity of a file's contents, for the cache.
@@ -247,5 +268,27 @@ impl Cache {
             && std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &self.path).is_ok() {
                 self.dirty = false;
             }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pinned;
+
+    #[test]
+    fn pinning_twice_keeps_the_cores_of_the_first() {
+        let all: Vec<usize> = (0..32).collect();
+        let first = pinned(32, &all);
+        assert_eq!(first, (8..16).chain(24..32).collect::<Vec<_>>());
+        // Called again in a worker (the review found 4-7, 12-15 there).
+        assert_eq!(pinned(32, &first), first);
+        // Under `taskset -c 8-15,24-31`, as under the window's workers.
+        assert_eq!(pinned(32, &first.clone()), first);
+        // A mask of the user's outside that half is left as it is.
+        let low: Vec<usize> = (0..8).collect();
+        assert_eq!(pinned(32, &low), low);
+        // Part of it: only that part.
+        assert_eq!(pinned(32, &[2, 9, 30]), vec![9, 30]);
+        assert_eq!(pinned(8, &[0, 1, 2]), vec![0, 1, 2]);
     }
 }

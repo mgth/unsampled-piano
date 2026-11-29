@@ -44,3 +44,7 @@ On A5 of the Concert grand, velocity 85 (dB re the key untouched):
 So, as on a real piano: voicing sets the note's brightness and hardly its fundamental; the unison sets how the note holds; the blow sets its level, by a decibel or two at most within what an action allows. None of them lifts a fundamental by 5 dB: a note the board starves can be made to stand level with its neighbours by ear, not made equal to them on a spectrum.
 
 `voicing`, `unison` and `strike` shape the instrument as it is built; `blow` is read when the key is struck.
+
+## Fitting them
+
+`unsampled-piano-compare --retouch <reference>` searches the four tables so that the model is uneven along the keyboard where a recorded piano is, or flattens the model's own unevenness (`--retouch-target even`). It writes the `[technician]` section and the preset with it (docs/compare_tool.md, "Retouching key by key"). Its values are fitted on measures and must be judged by ear.
