@@ -498,7 +498,15 @@ impl UnisonLaw {
 
     /// Detuning of each string (cents), deterministic but irregular per key.
     pub fn detune(&self, note: u8) -> [f64; 3] {
-        let w = self.width(note);
+        self.detune_scaled(note, 1.0)
+    }
+
+    /// [`Self::detune`] with the law's width × `scale` at that key (the
+    /// technician's unison), never under the least spread: strings tuned to
+    /// the same frequency would leave the coupled modes without distinct
+    /// eigenvalues.
+    pub fn detune_scaled(&self, note: u8, scale: f64) -> [f64; 3] {
+        let w = (self.width(note) * scale).max(Self::MIN_SPREAD);
         let h = ((note as f64 * 12.9898).sin() * 43_758.545_3).rem_euclid(1.0);
         match self.strings(note) {
             1 => [0.0; 3],
@@ -1629,6 +1637,11 @@ impl KeyTable {
         }
     }
 
+    /// Whether `value` stays finite once stored (as f32).
+    pub fn holds(value: f64) -> bool {
+        (value as f32).is_finite()
+    }
+
     pub fn is_flat(&self) -> bool {
         self.0.iter().all(|&v| v == 0.0)
     }
@@ -1665,11 +1678,13 @@ impl<'de> serde::Deserialize<'de> for KeyTable {
         let pairs = Vec::<(f64, f64)>::deserialize(deserializer)?;
         let mut table = Self::FLAT;
         for (note, value) in pairs {
-            let key = note.round();
-            if !(21.0..=108.0).contains(&key) || !value.is_finite() {
-                return Err(serde::de::Error::custom(format!("key table: no key {note} with value {value} (MIDI notes 21 to 108)")));
+            if note.fract() != 0.0 || !(21.0..=108.0).contains(&note) {
+                return Err(serde::de::Error::custom(format!("key table: {note} is not a key (whole MIDI notes, 21 to 108)")));
             }
-            table.0[key as usize - 21] = value as f32;
+            if !KeyTable::holds(value) {
+                return Err(serde::de::Error::custom(format!("key table: {value} at key {note} is not a value it can hold")));
+            }
+            table.0[note as usize - 21] = value as f32;
         }
         Ok(table)
     }
@@ -1685,7 +1700,8 @@ pub struct Technician {
     /// hardened), Q0 × (1 + v).
     pub voicing: KeyTable,
     /// How far apart the key's strings are tuned, the unison's width
-    /// × (1 + v): −1 is a unison as close as the law allows.
+    /// × (1 + v), never under the law's least spread: −1 is the closest
+    /// unison.
     pub unison: KeyTable,
     /// Where the hammer meets the strings, the strike point's share of the
     /// length × (1 + v): the hammer's place on its shank and the strike line.
@@ -2080,6 +2096,12 @@ impl PianoModel {
         self.shank_freq * (self.shank_freq_mid / self.shank_freq).powf(t)
     }
 
+    /// The hammer's speed (m/s) for `velocity` on `note`: the velocity law
+    /// and the key's own regulation (`technician.blow`).
+    pub fn hammer_speed(&self, note: u8, velocity: u8) -> f64 {
+        self.velocity.hammer_speed(velocity) * self.technician.speed(note)
+    }
+
     pub fn note(&self, note: u8) -> NoteParams {
         let f0 = note_freq(note, self.a4) * 2f64.powf((self.stretch.cents(note) + self.temperament.cents(note)) / 1200.0);
         let length = self.scale.length(note);
@@ -2141,7 +2163,7 @@ impl PianoModel {
             contact_width,
             hammer,
             strings: self.unison.strings(note),
-            detune: if tech.unison.at(note) != 0.0 { self.unison.detune(note).map(|d| d * tech.width(note)) } else { self.unison.detune(note) },
+            detune: if tech.unison.at(note) != 0.0 { self.unison.detune_scaled(note, tech.width(note)) } else { self.unison.detune(note) },
         }
     }
 }
@@ -2432,7 +2454,12 @@ mod tests {
         // Never a felt, a strike point or a speed below what can be played.
         m.technician.voicing.set(69, -3.0);
         m.technician.unison.set(69, -3.0);
-        assert!(m.note(69).hammer.q0 > 0.0 && m.note(69).detune.iter().all(|&d| d == 0.0));
+        let closest = m.note(69).detune;
+        assert!(m.note(69).hammer.q0 > 0.0 && closest[2] - closest[0] > 0.0 && closest[2] - closest[0] < b.detune[2] - b.detune[0]);
+        // One speed for the render and for the diagnostics.
+        m.technician.blow.set(69, 0.15);
+        assert!((m.hammer_speed(69, 80) / law.hammer_speed(69, 80) - 1.15).abs() < 1e-6);
+        assert_eq!(m.hammer_speed(70, 80), law.velocity.hammer_speed(80));
     }
 
     /// Pins that give hold the bridge's top less than the steel alone, most

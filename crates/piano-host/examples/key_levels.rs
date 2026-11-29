@@ -117,7 +117,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let db = |x: f64| 10.0 * x.max(1e-30).log10();
         let r = (note - from) as usize;
         let heard = if r % 16 == 0 || true {
-            let hm = piano_core::board::board_modes_heard_at(&sb, &[points[r]; 16], sr);
+            // (The engine's differentiator expects acceleration weights.)
+            let mut hm = piano_core::board::board_modes_heard_at(&sb, &[points[r]; 16], sr);
+            piano_core::board::to_acceleration_weights(&mut hm, sr);
             let e = piano_core::board::stereo_transfer(&hm, zones.as_ref(), mics, 0, w, sr);
             db(e[0].norm_sqr() + e[1].norm_sqr())
         } else {

@@ -65,6 +65,6 @@ fn main() {
     println!("vel  v(m/s)  t(ms)   F(N)   u(mm)");
     for vel in (4u8..=127).step_by(3) {
         let (t, f, u) = strike_stats_full(&cfg, note, vel, None);
-        println!("{vel:3} {:7.3} {:6.3} {:6.1} {:7.3}", hammer_velocity(&cfg, vel), t * 1e3, f, u * 1e3);
+        println!("{vel:3} {:7.3} {:6.3} {:6.1} {:7.3}", hammer_velocity(&cfg, note, vel), t * 1e3, f, u * 1e3);
     }
 }

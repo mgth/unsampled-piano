@@ -791,6 +791,35 @@ impl PianoTable {
 mod tests {
     use super::*;
 
+    /// The technician's closest unison keeps the law's least spread: with
+    /// the three strings on one frequency the coupled modes would lose
+    /// their distinct eigenvalues, and a string's motion would not come
+    /// back from its modes. And the key's regulation reaches the strike's
+    /// diagnostics as it reaches the render.
+    #[test]
+    fn the_closest_unison_keeps_its_modes_and_the_blow_its_strike() {
+        let mut model = PianoModel::default();
+        model.technician.unison.set(69, -1.0);
+        let np = model.note(69);
+        assert!(np.detune[2] - np.detune[0] > 0.0);
+        let nm = NoteModel::build(&model, None, None, 69, 48_000.0, crate::engine::MAX_MODES);
+        let cl = &nm.clusters[0];
+        let mut zeta = [C64::ZERO; MAX_OSC];
+        zeta[0] = C64::ONE;
+        let back = cl.to_strings(&cl.to_modes(&zeta));
+        let err = (0..cl.n).map(|j| (back[j] - zeta[j]).norm()).fold(0.0f64, f64::max);
+        assert!(err < 1e-9, "a string's motion comes back from its modes: {err:e}");
+
+        let cfg = |blow: f64| {
+            let mut m = PianoModel::default();
+            m.technician.blow.set(69, blow);
+            crate::engine::EngineConfig { model: m, ..Default::default() }
+        };
+        let (law, fast) = (crate::engine::strike_stats(&cfg(0.0), 69, 80, None), crate::engine::strike_stats(&cfg(0.15), 69, 80, None));
+        assert!(fast.1 > 1.1 * law.1 && fast.0 < law.0, "a faster hammer: {fast:?} against {law:?}");
+        assert_eq!(crate::engine::strike_stats(&cfg(0.15), 70, 80, None), crate::engine::strike_stats(&cfg(0.0), 70, 80, None));
+    }
+
     /// The frame two way: a key's partials lose to the frame at their
     /// agraffes as well as to the board (in all; one coupled mode of a
     /// unison may lose a little less, the frame's admittance mixing them

@@ -1560,8 +1560,8 @@ impl Engine {
         v.active = true;
         v.key_down = true;
         let softening = self.live.una_corda_softening;
-        // (The key's own regulation: `technician.blow`.)
-        let vh = self.live.velocity.hammer_speed(velocity) * self.live.technician.speed(note);
+        // (With the key's own regulation, `technician.blow`.)
+        let vh = self.live.hammer_speed(note, velocity);
         // An upright's soft pedal shortens the throw (half-blow); a grand's
         // shifts the action (una corda).
         let thrown = vh * (1.0 - self.live.half_blow * self.soft).max(0.0) * repetition;
@@ -1683,9 +1683,10 @@ pub fn contact_oversampling(cfg: &EngineConfig, note: u8) -> usize {
     ((need / per_ms).ceil() as usize).clamp(1, 8)
 }
 
-/// MIDI velocity → hammer velocity (see [`crate::params::VelocityLaw`]).
-pub fn hammer_velocity(cfg: &EngineConfig, velocity: u8) -> f64 {
-    cfg.model.velocity.hammer_speed(velocity)
+/// MIDI velocity → hammer velocity on `note`, as the engine strikes it
+/// ([`crate::params::PianoModel::hammer_speed`]).
+pub fn hammer_velocity(cfg: &EngineConfig, note: u8, velocity: u8) -> f64 {
+    cfg.model.hammer_speed(note, velocity)
 }
 
 /// Contact duration (s) and peak force (N) of one strike on a string at
@@ -1702,7 +1703,7 @@ pub fn strike_stats_full(cfg: &EngineConfig, note: u8, velocity: u8, oversample:
     let mut v = Voice::new(cfg.sample_rate, cfg.max_block);
     v.setup(&nm, false);
     let os = oversample.unwrap_or_else(|| contact_oversampling(cfg, note));
-    v.strike(&nm, hammer_velocity(cfg, velocity), os, 0.0, 0.0, 0.0);
+    v.strike(&nm, hammer_velocity(cfg, note, velocity), os, 0.0, 0.0, 0.0);
     let mut out = vec![0.0f32; 256];
     while v.contact.is_active() {
         v.contact.run(&mut out, None);
@@ -1722,7 +1723,7 @@ pub fn strike_forces(cfg: &EngineConfig, note: u8, velocity: u8) -> Vec<[f64; cr
     let nm = crate::note_model::NoteModel::build(&cfg.model, board.as_ref(), None, note, cfg.sample_rate, MAX_MODES);
     let mut v = Voice::new(cfg.sample_rate, cfg.max_block);
     v.setup(&nm, false);
-    v.strike(&nm, hammer_velocity(cfg, velocity), contact_oversampling(cfg, note), 0.0, 0.0, 0.0);
+    v.strike(&nm, hammer_velocity(cfg, note, velocity), contact_oversampling(cfg, note), 0.0, 0.0, 0.0);
     let mut out = [0.0f32; 1];
     let mut force = Vec::new();
     while v.contact.is_active() && v.contact.run(&mut out, None) == 1 {

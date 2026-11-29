@@ -283,6 +283,8 @@ mod tests {
         let hand: PianoModel = toml::from_str("[technician]\nunison = [[60, -1.0], [61.0, 0.5]]\n").unwrap();
         assert_eq!((hand.technician.unison.at(60), hand.technician.unison.at(61)), (-1.0, 0.5));
         assert!(toml::from_str::<PianoModel>("[technician]\nstrike = [[12, 0.1]]\n").is_err(), "a key off the keyboard is refused");
+        assert!(toml::from_str::<PianoModel>("[technician]\nblow = [[20.8, 0.1]]\n").is_err(), "nor is a note between two keys rounded onto one");
+        assert!(toml::from_str::<PianoModel>("[technician]\nblow = [[69, 1e40]]\n").is_err(), "nor a value that would be stored as infinite");
     }
 
     #[test]

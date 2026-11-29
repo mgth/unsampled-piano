@@ -236,8 +236,8 @@ pub fn set(model: &PianoModel, path: &str, value: Value) -> Result<PianoModel, S
     }
     if let Some((t, note)) = key_entry(path) {
         let v = value.as_f64();
-        if !v.is_finite() {
-            return Err(format!("{path}: {v} is not a value"));
+        if !piano_core::params::KeyTable::holds(v) {
+            return Err(format!("{path}: {v} is not a value the table can hold"));
         }
         let mut m = *model;
         t.table_mut(&mut m).set(note, v);

@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     voice.setup(nm, false);
     voice.strike(
         nm,
-        hammer_velocity(&cfg, velocity),
+        hammer_velocity(&cfg, note, velocity),
         contact_oversampling(&cfg, note),
         0.,
         0.,
