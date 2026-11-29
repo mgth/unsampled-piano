@@ -7,6 +7,7 @@ mod jobs;
 mod measure;
 mod model;
 mod plot;
+mod retouch;
 mod score;
 mod settings;
 mod sources;
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "unsampled-piano-compare", about = "Compare the model with the recorded real pianos, key by key")]
+#[command(group = clap::ArgGroup::new("headless").args(["score", "retouch"]).multiple(false))]
 struct Cli {
     /// Instrument preset of the model (default: the Concert grand).
     #[arg(long)]
@@ -56,13 +58,42 @@ struct Cli {
     /// With --score: real pianos left out of the band (their keys, comma separated).
     #[arg(long, value_delimiter = ',', requires = "score")]
     band_without: Vec<String>,
-    /// With --score: threads rendering and measuring.
-    #[arg(long, default_value_t = 5, requires = "score")]
+    /// With --score or --retouch: threads rendering and measuring.
+    #[arg(long, default_value_t = 5, requires = "headless")]
     score_threads: usize,
     /// With --score: also write every key's and layer's value of the model
     /// and of the pianos judging it, measure by measure.
     #[arg(long, requires = "score")]
     score_notes: bool,
+    /// No window: search per-key technician retouches (`[technician]`) that
+    /// bring the model's unevenness along the keyboard closer to this note
+    /// set's (`splendid`); `none` with --retouch-target even.
+    #[arg(long, value_name = "REFERENCE", conflicts_with_all = ["no_model", "score"])]
+    retouch: Option<String>,
+    /// With --retouch: `match` the reference's departures from its trend,
+    /// or make the model's `even`.
+    #[arg(long, default_value = "match", requires = "retouch")]
+    retouch_target: String,
+    /// With --retouch: the tables retouched (comma separated).
+    #[arg(long, value_delimiter = ',', default_value = "voicing,unison,strike,blow", requires = "retouch")]
+    retouch_tables: Vec<String>,
+    /// With --retouch: the layers fitted, pp, mf, ff (default: mf and ff
+    /// where the reference has them).
+    #[arg(long, value_delimiter = ',', requires = "retouch")]
+    retouch_layers: Vec<String>,
+    /// With --retouch: weight of the step from one key to the next (0: every
+    /// key on its own).
+    #[arg(long, default_value_t = retouch::SMOOTH, requires = "retouch")]
+    retouch_smooth: f64,
+    /// With --retouch: folder of the output (technician.toml, the retouched
+    /// preset, report.json, report.md).
+    #[arg(long, value_name = "DIR", default_value = "out/retouch", requires = "retouch")]
+    retouch_out: PathBuf,
+    /// With --retouch: only measure how far a unison width set on the other
+    /// keys leaks into a key's render (the undamped strings), into
+    /// isolation.json.
+    #[arg(long, requires = "retouch")]
+    retouch_isolation: bool,
 }
 
 /// The repository: the folder holding bench/references.json, from the
@@ -115,7 +146,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let spec = model::load(&root, preset.as_deref(), quality, &cache)?;
         eprintln!("model: {} (renders in {})", spec.label, spec.dir.display());
-        Some(spec)
+        Some((spec, preset))
+    };
+    let (spec, preset) = match spec {
+        Some((s, p)) => (Some(s), p),
+        None => (None, None),
     };
     if srcs.is_empty() && spec.is_none() {
         return Err("nothing to compare: no note set found and --no-model".into());
@@ -124,6 +159,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(out) = &cli.score {
         let spec = spec.as_ref().ok_or("--score needs the model")?;
         return score::run(srcs, spec, cache_file, &cli.band_without, cli.score_threads, out, cli.score_notes);
+    }
+    if let Some(reference) = &cli.retouch {
+        let spec = spec.as_ref().ok_or("--retouch needs the model")?;
+        let target = retouch::Target::parse(&cli.retouch_target).ok_or("--retouch-target: match or even")?;
+        let tables = cli
+            .retouch_tables
+            .iter()
+            .map(|t| retouch::Table::parse(t).ok_or_else(|| format!("--retouch-tables: {t:?} is not voicing, unison, strike or blow")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let layers = cli.retouch_layers.iter().map(|l| sources::parse_layer(l.trim()).ok_or("--retouch-layers: pp, mf or ff")).collect::<Result<Vec<_>, _>>()?;
+        if !(cli.retouch_smooth >= 0.0 && cli.retouch_smooth.is_finite()) {
+            return Err("--retouch-smooth: a weight of 0 or more".into());
+        }
+        let opts = retouch::Options {
+            reference: reference.clone(),
+            target,
+            tables,
+            layers,
+            smooth: cli.retouch_smooth,
+            out: cli.retouch_out.clone(),
+            threads: cli.score_threads,
+            isolation: cli.retouch_isolation,
+        };
+        return retouch::run(srcs, &spec.model, spec.quality, preset.as_deref(), cache_file, &opts);
     }
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([1500.0, 950.0])

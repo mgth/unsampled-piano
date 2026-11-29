@@ -3,7 +3,7 @@
 //! lets a preset be judged from a script (docs/compare_tool.md).
 
 use crate::app::{mean_sd, tf};
-use crate::jobs::{Cache, Stamp};
+use crate::jobs::{low_priority, Cache, Stamp};
 use crate::measure::{self, Analysis, Def, Id, DEFS};
 use crate::model::{self, ModelSpec, Renderer};
 use crate::sources::{note_name, Role, Source, HIGH, LAYERS, LOW};
@@ -43,12 +43,14 @@ impl Tally {
     }
 }
 
-/// Runs `work` over the items on `threads` threads.
-fn parallel<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+/// Runs `work` over the items on `threads` threads, at low priority and on
+/// the renderers' cores ([`low_priority`]): they render.
+pub(crate) fn parallel<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let (next, out) = (AtomicUsize::new(0), Mutex::new(Vec::with_capacity(items.len())));
     std::thread::scope(|s| {
         for _ in 0..threads.max(1) {
             s.spawn(|| {
+                low_priority(true);
                 while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let r = work(item);
                     out.lock().unwrap().push(r);
@@ -59,7 +61,7 @@ fn parallel<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> 
     out.into_inner().unwrap()
 }
 
-type Results = HashMap<(u8, u8), Analysis>;
+pub(crate) type Results = HashMap<(u8, u8), Analysis>;
 
 fn value(results: &Results, dynamics: bool, midi: u8, layer: u8, d: &Def) -> Option<f64> {
     if d.id == Id::Dynamics {
@@ -73,7 +75,7 @@ fn value(results: &Results, dynamics: bool, midi: u8, layer: u8, d: &Def) -> Opt
 }
 
 /// The recordings' measures, from the cache or measured now.
-fn recordings(source: &Source, cache: &Mutex<Cache>, threads: usize) -> Result<Results, String> {
+pub(crate) fn recordings(source: &Source, cache: &Mutex<Cache>, threads: usize) -> Result<Results, String> {
     let mut out = Results::new();
     let mut todo: Vec<((u8, u8), PathBuf)> = Vec::new();
     for (&key, path) in &source.files {
@@ -102,9 +104,19 @@ fn recordings(source: &Source, cache: &Mutex<Cache>, threads: usize) -> Result<R
 /// release measures of a second render, released at
 /// [`model::RELEASE_HOLD`], at the keys and layers in `released`.
 fn model_notes(spec: &ModelSpec, threads: usize, released: &[(u8, u8)]) -> Results {
-    let renderer = Renderer::new(spec);
-    let notes: Vec<(u8, u8, u8, bool)> = (LOW..=HIGH)
-        .flat_map(|m| LAYERS.iter().map(move |&(l, _, v)| (m, l, v, false)))
+    let keys: Vec<u8> = (LOW..=HIGH).collect();
+    let layers: Vec<u8> = LAYERS.iter().map(|l| l.0).collect();
+    render_notes(&Renderer::new(spec), &keys, &layers, released, threads)
+}
+
+/// The notes of `keys` at `layers` of a renderer's model, rendered and
+/// measured in memory, nothing written to disk; with the release measures
+/// of a second render at the keys and layers in `released` (none rendered
+/// when it is empty). A search renders only what it measures this way.
+pub(crate) fn render_notes(renderer: &Renderer, keys: &[u8], layers: &[u8], released: &[(u8, u8)], threads: usize) -> Results {
+    let notes: Vec<(u8, u8, u8, bool)> = keys
+        .iter()
+        .flat_map(|&m| LAYERS.iter().filter(|x| layers.contains(&x.0)).map(move |&(l, _, v)| (m, l, v, false)))
         .chain(released.iter().filter_map(|&(m, l)| LAYERS.iter().find(|x| x.0 == l).map(|x| (m, l, x.2, true))))
         .collect();
     let done = parallel(&notes, threads, |&(midi, layer, velocity, release)| {
@@ -155,6 +167,8 @@ pub fn run(
     out: &Path,
     notes: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // The instrument is built on this thread: it starts at low priority too.
+    low_priority(true);
     for key in without {
         if !sources.iter().any(|s| s.key == *key && s.role == Role::Target) {
             return Err(format!("--band-without: {key} is not a real piano of the bench").into());

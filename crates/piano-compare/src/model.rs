@@ -78,7 +78,12 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(spec: &ModelSpec) -> Self {
-        Self { inst: Arc::new(spec.quality.instrument(&spec.model, SR as f64)), quality: spec.quality }
+        Self::from_model(&spec.model, spec.quality)
+    }
+
+    /// The same for a model held in memory (a preset with retouched keys).
+    pub fn from_model(model: &PianoModel, quality: Quality) -> Self {
+        Self { inst: Arc::new(quality.instrument(model, SR as f64)), quality }
     }
 
     /// Stereo channels of one note, held [`HOLD`] s.

@@ -159,7 +159,9 @@ fn do_analyse(job: Job) -> Done {
 
 /// Nice 19 for this thread (and the threads it starts); a renderer is also
 /// kept to half the machine's cores (the engine builds on several threads).
-fn low_priority(pin: bool) {
+/// The window's workers and the headless modes' (`--score`, `--retouch`)
+/// all run under it.
+pub fn low_priority(pin: bool) {
     #[cfg(target_os = "linux")]
     unsafe {
         let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
