@@ -265,6 +265,26 @@ mod tests {
         assert_eq!(partial.inharmonicity, PianoModel::default().inharmonicity);
     }
 
+    /// The technician's tables are written key by key, only where set, and a
+    /// preset without them leaves every key on its law.
+    #[test]
+    fn the_technicians_keys_round_trip_and_default_to_the_law() {
+        let mut m = PianoModel::default();
+        assert!(preset_toml(&m).contains("voicing = []"));
+        m.technician.voicing.set(81, 0.25);
+        m.technician.blow.set(21, -0.1);
+        m.technician.blow.set(108, 0.05);
+        let text = preset_toml(&m);
+        let back: PianoModel = toml::from_str(&text).unwrap();
+        assert_eq!(back.technician, m.technician);
+        assert!((back.technician.voicing.at(81) - 0.25).abs() < 1e-6 && back.technician.voicing.at(80) == 0.0);
+        let old: PianoModel = toml::from_str("hardness = 0.4\n").unwrap();
+        assert_eq!(old.technician, piano_core::params::Technician::NONE);
+        let hand: PianoModel = toml::from_str("[technician]\nunison = [[60, -1.0], [61.0, 0.5]]\n").unwrap();
+        assert_eq!((hand.technician.unison.at(60), hand.technician.unison.at(61)), (-1.0, 0.5));
+        assert!(toml::from_str::<PianoModel>("[technician]\nstrike = [[12, 0.1]]\n").is_err(), "a key off the keyboard is refused");
+    }
+
     #[test]
     fn a_preset_saved_before_the_bow_keeps_a_straight_bass_bridge() {
         let mut text = preset_toml(&PianoModel::default());

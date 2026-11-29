@@ -56,7 +56,9 @@ impl PianoControl for MockControl {
             Ok(m) => {
                 self.model = m;
                 self.error = None;
-                if self.registry.get(path).is_some_and(|p| p.kind == Kind::Rebuild) {
+                // (A key of the technician's tables is no registry
+                // parameter, and rebuilds.)
+                if self.registry.get(path).is_none_or(|p| p.kind == Kind::Rebuild) {
                     self.rebuild();
                 }
             }

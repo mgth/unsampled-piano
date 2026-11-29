@@ -1560,7 +1560,8 @@ impl Engine {
         v.active = true;
         v.key_down = true;
         let softening = self.live.una_corda_softening;
-        let vh = self.live.velocity.hammer_speed(velocity);
+        // (The key's own regulation: `technician.blow`.)
+        let vh = self.live.velocity.hammer_speed(velocity) * self.live.technician.speed(note);
         // An upright's soft pedal shortens the throw (half-blow); a grand's
         // shifts the action (una corda).
         let thrown = vh * (1.0 - self.live.half_blow * self.soft).max(0.0) * repetition;

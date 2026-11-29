@@ -135,6 +135,11 @@ pub struct BoardStructure {
     /// a mode the more the shorter its waves along the strings; with
     /// `strings`.
     pub strings_grip: bool,
+    /// What gives between a string and the bridge's top (N/m per string): the
+    /// string bears on two pins driven into the cap, which bend and bed into
+    /// the wood before the steel stretches. In series with the string's own
+    /// E·A·(1/L + 1/l); 0: pins that do not give. With `strings_grip`.
+    pub grip_pin_stiffness: f64,
     /// The strings' rear length, from the bridge to the hitch pin or to the
     /// duplex bar: pairs of MIDI note and metres, ascending.
     pub back_length: [(f64, f64); BACK_POINTS],
@@ -255,6 +260,7 @@ impl BoardStructure {
         bridge_ring: 0.0,
         strings: false,
         strings_grip: false,
+        grip_pin_stiffness: 0.0,
         back_length: [(21.0, 0.24), (40.0, 0.18), (41.0, 0.22), (60.0, 0.105), (84.0, 0.058), (108.0, 0.045)],
         hold: StringHold([0.0; 88]),
         grip: StringHold([0.0; 88]),
@@ -1382,6 +1388,8 @@ fn key(p: &SoundboardParams) -> u64 {
     // (Nor does the ledge's spring while it is off.)
     let structure = format!("{:?}", BoardStructure { enabled: true, ..p.structure });
     let structure = if p.structure.edge_spring == 0.0 { structure.replace(" edge_spring: 0.0,", "") } else { structure };
+    // (Nor do the pins while they do not give.)
+    let structure = if p.structure.grip_pin_stiffness == 0.0 { structure.replace(" grip_pin_stiffness: 0.0,", "") } else { structure };
     let text = format!(
         "{VERSION} {structure} {} {} {:?} {:?} {:?} {} {} {}{sections}",
         p.a,

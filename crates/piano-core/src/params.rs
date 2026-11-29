@@ -1610,6 +1610,115 @@ impl NoteParams {
     }
 }
 
+/// One value per key, A0 to C8, 0 where nothing is set. In a preset: the
+/// keys that are set, as pairs of MIDI note and value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeyTable(pub [f32; 88]);
+
+impl KeyTable {
+    pub const FLAT: Self = Self([0.0; 88]);
+
+    /// The value at `note` (MIDI), 0 outside the keyboard.
+    pub fn at(&self, note: u8) -> f64 {
+        if (21..=108).contains(&note) { self.0[(note - 21) as usize] as f64 } else { 0.0 }
+    }
+
+    pub fn set(&mut self, note: u8, value: f64) {
+        if (21..=108).contains(&note) {
+            self.0[(note - 21) as usize] = value as f32;
+        }
+    }
+
+    pub fn is_flat(&self) -> bool {
+        self.0.iter().all(|&v| v == 0.0)
+    }
+
+    /// 1 + the value at `note`, never under `floor`: what multiplies the
+    /// law's own value there.
+    pub fn factor(&self, note: u8, floor: f64) -> f64 {
+        (1.0 + self.at(note)).max(floor)
+    }
+}
+
+impl Default for KeyTable {
+    fn default() -> Self {
+        Self::FLAT
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for KeyTable {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let set: Vec<(f64, f64)> = self.0.iter().enumerate().filter(|(_, v)| **v != 0.0).map(|(i, &v)| (21.0 + i as f64, v as f64)).collect();
+        let mut seq = serializer.serialize_seq(Some(set.len()))?;
+        for pair in &set {
+            seq.serialize_element(pair)?;
+        }
+        seq.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for KeyTable {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let pairs = Vec::<(f64, f64)>::deserialize(deserializer)?;
+        let mut table = Self::FLAT;
+        for (note, value) in pairs {
+            let key = note.round();
+            if !(21.0..=108.0).contains(&key) || !value.is_finite() {
+                return Err(serde::de::Error::custom(format!("key table: no key {note} with value {value} (MIDI notes 21 to 108)")));
+            }
+            table.0[key as usize - 21] = value as f32;
+        }
+        Ok(table)
+    }
+}
+
+/// What a piano technician sets key by key so that the instrument is even:
+/// each table is a deviation from the law of the whole keyboard, 0 being the
+/// law itself, +0.1 ten per cent more.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+pub struct Technician {
+    /// Voicing: the hardness of the hammer's felt (needled softer, filed or
+    /// hardened), Q0 × (1 + v).
+    pub voicing: KeyTable,
+    /// How far apart the key's strings are tuned, the unison's width
+    /// × (1 + v): −1 is a unison as close as the law allows.
+    pub unison: KeyTable,
+    /// Where the hammer meets the strings, the strike point's share of the
+    /// length × (1 + v): the hammer's place on its shank and the strike line.
+    pub strike: KeyTable,
+    /// The hammer's speed for a given blow on the key × (1 + v): let-off,
+    /// blow distance and the key's friction, the action's regulation.
+    pub blow: KeyTable,
+}
+
+impl Technician {
+    pub const NONE: Self = Self { voicing: KeyTable::FLAT, unison: KeyTable::FLAT, strike: KeyTable::FLAT, blow: KeyTable::FLAT };
+
+    /// The felt's hardness at `note`, relative to the law's.
+    pub fn hardness(&self, note: u8) -> f64 {
+        self.voicing.factor(note, 0.05)
+    }
+
+    /// The unison's width at `note`, relative to the law's.
+    pub fn width(&self, note: u8) -> f64 {
+        self.unison.factor(note, 0.0)
+    }
+
+    /// The strike point at `note`, relative to the law's.
+    pub fn strike_point(&self, note: u8) -> f64 {
+        self.strike.factor(note, 0.5)
+    }
+
+    /// The hammer's speed at `note`, relative to the law's.
+    pub fn speed(&self, note: u8) -> f64 {
+        self.blow.factor(note, 0.05)
+    }
+}
+
 /// MIDI velocity → hammer speed (m/s): vmin·(vmax/vmin)^(t^curve), t =
 /// (velocity − 1)/126. With curve 1 the map is exponential, the
 /// logarithmic map of the recording pianos (Goebl & Bresin 2003); below 1
@@ -1686,6 +1795,9 @@ pub struct PianoModel {
     /// Musician's controls, offsets on top of every value here
     /// ([`crate::macros`]).
     pub macros: crate::macros::Macros,
+    /// What a technician sets key by key, each as a deviation from the laws
+    /// here ([`Technician`]).
+    pub technician: Technician,
     /// Felt softening when the una corda pedal shifts the action fully.
     pub una_corda_softening: f64,
     /// Share of the sideways shift at full soft pedal: 1 on a grand (una
@@ -1835,6 +1947,7 @@ impl Default for PianoModel {
             frame: crate::structure::FrameParams::GRAND_2M,
             rim: crate::structure::RimParams::GRAND_2M,
             macros: crate::macros::Macros::NONE,
+            technician: Technician::NONE,
             una_corda_softening: 0.6,
             una_corda_shift: 1.0,
             half_blow: 0.0,
@@ -1914,7 +2027,8 @@ impl PianoModel {
 
     /// What each key's strings hold the bridge's top with along their own
     /// length (N/m): E·A·(1/L + 1/l) per string, the steel's section from
-    /// the string's inharmonicity, B = π²·E·I/(T·L²)
+    /// the string's inharmonicity, B = π²·E·I/(T·L²), in series with what
+    /// the bridge pins give (`grip_pin_stiffness`)
     /// ([`crate::fem::BoardStructure::strings_grip`]).
     pub fn string_grip(&self, structure: &crate::fem::BoardStructure) -> crate::fem::StringHold {
         const STEEL: f64 = 2.0e11;
@@ -1925,7 +2039,11 @@ impl PianoModel {
             let ei = p.b * p.tension * p.length * p.length / (std::f64::consts::PI * std::f64::consts::PI);
             let d2 = (64.0 * ei / (std::f64::consts::PI * STEEL)).sqrt();
             let ea = STEEL * std::f64::consts::PI * d2 / 4.0;
-            *g = (p.strings as f64 * ea * (1.0 / p.length + 1.0 / structure.back_length_at(note).max(1e-3))) as f32;
+            let steel = ea * (1.0 / p.length + 1.0 / structure.back_length_at(note).max(1e-3));
+            // The pins in series with the steel, string by string.
+            let pins = structure.grip_pin_stiffness;
+            let held = if pins > 0.0 { steel * pins / (steel + pins) } else { steel };
+            *g = (p.strings as f64 * held) as f32;
         }
         grip
     }
@@ -1975,6 +2093,9 @@ impl PianoModel {
         let m = note as f64;
         let strike_law = if m <= 84.0 { self.strike_ratio } else { self.strike_ratio - self.strike_ratio_top * (m - 84.0) / 24.0 };
         let strike_pos = if self.strike_ratio_spread != 0.0 { strike_law + self.strike_ratio_spread * key_offset(note) } else { strike_law };
+        // The technician's hand on this key: 0 leaves every law as it is.
+        let tech = &self.technician;
+        let strike_pos = if tech.strike.at(note) != 0.0 { strike_pos * tech.strike_point(note) } else { strike_pos };
         let contact_width = (0.008 - 0.004 * (m - 21.0) / 87.0) * self.contact_width_scale;
         let mut hammer = hammer_stulov(note);
         hammer.mass_kg *= self.hammer_mass_scale + self.hammer_mass_slope * (m - 60.0);
@@ -1994,6 +2115,9 @@ impl PianoModel {
         // of the top felt.
         let base_q0 = hammer.q0;
         hammer.q0 *= self.hardness * (slope * (key - 40.0) + self.hardness_slope_top * (key - 64.0).max(0.0)).exp();
+        if tech.voicing.at(note) != 0.0 {
+            hammer.q0 *= tech.hardness(note);
+        }
         hammer.p += self.p_offset + self.p_bass * ((40.0 - key) / 39.0).max(0.0);
         hammer.core_q = self.core_hardness * base_q0;
         hammer.core_p = self.core_p;
@@ -2017,7 +2141,7 @@ impl PianoModel {
             contact_width,
             hammer,
             strings: self.unison.strings(note),
-            detune: self.unison.detune(note),
+            detune: if tech.unison.at(note) != 0.0 { self.unison.detune(note).map(|d| d * tech.width(note)) } else { self.unison.detune(note) },
         }
     }
 }
@@ -2282,6 +2406,50 @@ mod tests {
     }
 
     use super::*;
+
+    /// A key the technician has not touched is on the laws, bit for bit;
+    /// each table moves its own quantity on its own key only.
+    #[test]
+    fn the_technician_moves_one_key_from_its_law() {
+        let law = PianoModel::default();
+        let mut m = law;
+        assert_eq!(m.technician, Technician::NONE);
+        m.technician.voicing.set(69, 0.2);
+        m.technician.unison.set(69, -0.5);
+        m.technician.strike.set(69, 0.05);
+        m.technician.blow.set(69, 0.1);
+        for note in [21u8, 68, 70, 108] {
+            assert_eq!(format!("{:?}", m.note(note)), format!("{:?}", law.note(note)), "key {note} keeps the law");
+        }
+        let (a, b) = (m.note(69), law.note(69));
+        assert!((a.hammer.q0 / b.hammer.q0 - 1.2).abs() < 1e-6);
+        assert!((a.strike_pos / b.strike_pos - 1.05).abs() < 1e-6);
+        for (x, y) in a.detune.iter().zip(&b.detune) {
+            assert!((x - 0.5 * y).abs() < 1e-9);
+        }
+        assert_eq!((a.hammer.core_q, a.f0, a.length), (b.hammer.core_q, b.f0, b.length));
+        assert!((m.technician.speed(69) - 1.1).abs() < 1e-6 && m.technician.speed(70) == 1.0);
+        // Never a felt, a strike point or a speed below what can be played.
+        m.technician.voicing.set(69, -3.0);
+        m.technician.unison.set(69, -3.0);
+        assert!(m.note(69).hammer.q0 > 0.0 && m.note(69).detune.iter().all(|&d| d == 0.0));
+    }
+
+    /// Pins that give hold the bridge's top less than the steel alone, most
+    /// where the strings are short and stiff; rigid pins change nothing.
+    #[test]
+    fn the_bridge_pins_give_before_the_steel() {
+        let m = PianoModel::default();
+        let rigid = crate::fem::BoardStructure::STEINWAY_D;
+        let pins = crate::fem::BoardStructure { grip_pin_stiffness: 1.0e6, ..rigid };
+        let (a, b) = (m.string_grip(&rigid), m.string_grip(&pins));
+        for (i, (&steel, &held)) in a.0.iter().zip(&b.0).enumerate() {
+            let strings = m.note(21 + i as u8).strings as f32;
+            assert!(held < steel && held < strings * 1.0e6, "key {i}: {held} against {steel}");
+        }
+        let share = |i: usize| b.0[i] / a.0[i];
+        assert!(share(87) < share(0), "the top loses more of its grip than the bass");
+    }
 
     #[test]
     fn the_dampers_rest_a_fixed_distance_behind_the_strike() {
