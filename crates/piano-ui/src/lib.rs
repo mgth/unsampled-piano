@@ -574,9 +574,11 @@ impl PianoUi {
         self.figures_shown = None;
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(s) = self.figured() {
-                // The view keeps the larger of its share and its least height.
+                // The view's room first, the larger of its share and its
+                // least height; the figures have what is left.
                 let room = ui.available_height();
-                let height = self.figures_height.min((room * FIGURES_SHARE).max(room - VIEW_MIN_HEIGHT));
+                let view = (room * (1.0 - FIGURES_SHARE)).max(VIEW_MIN_HEIGHT).min(room);
+                let height = self.figures_height.min(room - view);
                 let panel = egui::Panel::bottom("piano-figures").resizable(false).exact_size(height).frame(egui::Frame::NONE).show(ui, |ui| {
                     let area = egui::ScrollArea::vertical().id_salt("piano-figures").auto_shrink(false).min_scrolled_height(0.0).show(ui, |ui| {
                         ui.add_space(6.0);
@@ -745,7 +747,9 @@ impl PianoUi {
             rows.last_mut().unwrap().push(f);
         }
         let reference = PianoModel::default();
-        let path = self.hovered.map_or(String::new(), |i| self.registry.params()[i].path.clone());
+        // The row pointed at, or else the parameter the help tells of:
+        // its sketch is this one, the help not drawing it again.
+        let path = self.hovered.or(self.about.filter(|_| self.help_open && self.tech.about.is_none())).map_or(String::new(), |i| self.registry.params()[i].path.clone());
         for row in rows {
             ui.horizontal_top(|ui| {
                 for (fig, w) in row {
@@ -1155,6 +1159,24 @@ mod slider_tests {
         assert_eq!(control.model().soundboard.unwrap().b, PianoModel::default().soundboard.unwrap().b);
     }
 
+    /// In a narrow window the editor's plan narrows with the view: every
+    /// handle stays left of the column, where it can be dragged.
+    #[test]
+    fn a_narrow_editor_keeps_its_handles_in_reach() {
+        let ctx = egui::Context::default();
+        let mut ui = PianoUi::new(None);
+        ui.open_page("Model editor");
+        let mut control = MockControl::new(PianoModel::default());
+        let size = Vec2::new(760.0, 760.0);
+        frame_at(size, &mut ui, &mut control, &ctx, vec![]);
+        frame_at(size, &mut ui, &mut control, &ctx, vec![]);
+        let side = ui.side_shown.unwrap();
+        assert!(!ui.model.handles_shown.is_empty());
+        for h in &ui.model.handles_shown {
+            assert!(h.1.x < side.left(), "{}: at {:?}, the column from {}", h.0, h.1, side.left());
+        }
+    }
+
     /// A slider dragged from its right end, a step at a time: the values
     /// it went through and the help shown while it moved.
     fn drag_left(ui: &mut PianoUi, control: &mut MockControl, ctx: &egui::Context, at: Pos2, path: &str) -> (Vec<f64>, Option<usize>) {
@@ -1374,7 +1396,17 @@ mod slider_tests {
         let side = ui.side_shown.unwrap();
         let figures = ui.figures_shown.expect("the page's figures");
         assert!(figures.right() <= side.left(), "{figures:?} beside {side:?}");
-        assert!(figures.top() >= side.top() + VIEW_MIN_HEIGHT.min(side.height() * (1.0 - FIGURES_SHARE)) - 1.0, "{figures:?} under the view");
+        assert!(figures.top() >= side.top() + VIEW_MIN_HEIGHT - 1.0, "{figures:?} under the view");
+        // In a low window the view keeps its height, the figures what is left.
+        let low = Vec2::new(760.0, 480.0);
+        frame_at(low, &mut ui, &mut control, &ctx, vec![]);
+        frame_at(low, &mut ui, &mut control, &ctx, vec![]);
+        let (side_low, figures_low) = (ui.side_shown.unwrap(), ui.figures_shown.unwrap());
+        assert!(figures_low.top() >= side_low.top() + VIEW_MIN_HEIGHT.min(side_low.height()) - 1.0, "{figures_low:?} in {side_low:?}");
+        frame(&mut ui, &mut control, &ctx, vec![]);
+        frame(&mut ui, &mut control, &ctx, vec![]);
+        // (The column keeps the width the low window left it.)
+        let (side, figures) = (ui.side_shown.unwrap(), ui.figures_shown.unwrap());
         let mut top = ui.help_shown.unwrap().top();
         for i in 0..ui.registry.params().len() {
             ui.about = Some(i);

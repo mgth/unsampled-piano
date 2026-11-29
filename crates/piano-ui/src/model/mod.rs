@@ -650,7 +650,9 @@ impl ModelView {
         let mut open = None;
         match self.mode {
             Mode::Editor => {
-                let plan_w = avail.clamp(280.0, 720.0);
+                // No wider than the room: the view scrolls down only, and
+                // a handle beyond its edge could not be reached.
+                let plan_w = avail.clamp(120.0, 720.0);
                 outline_buttons(ui, control, model);
                 self.editor_plan(ui, control, model, registry, &layers.merged(), plan_w);
                 if three_d {
