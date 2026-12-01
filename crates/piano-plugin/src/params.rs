@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 
+use nice_plug::plugin::ParamValue;
 use nice_plug::prelude::*;
+use piano_core::eq::Eq;
 use piano_core::params::PianoModel;
 use piano_params::midi::MidiMap;
 use piano_params::{LiveParam, Registry};
@@ -61,10 +63,26 @@ impl PianoParams {
     }
 }
 
+/// A state saved before the equaliser existed has none of its host
+/// parameters: the host restores only those it holds, which would leave
+/// the instance's current equaliser (say a +12 dB bell) over the restored
+/// project. Each `eq.*` parameter missing from the state is added with its
+/// flat value ([`Eq::FLAT`]), so that the controls, and through them the
+/// engine (`model()`), read flat, as the saved model does.
+pub fn fill_missing_eq(state: &mut PluginState) {
+    let flat = PianoModel { eq: Eq::FLAT, ..PianoModel::default() };
+    for &id in LiveParam::ALL {
+        if id.path().starts_with("eq.") && !state.params.contains_key(id.path()) {
+            state.params.insert(id.path().to_string(), ParamValue::F32(id.get(&flat) as f32));
+        }
+    }
+}
+
 /// The unit as shown after the value (" dB"); units are static strings.
 fn unit_suffix(unit: &'static str) -> &'static str {
     match unit {
         "dB" => " dB",
+        "Hz" => " Hz",
         "s" => " s",
         "m/s" => " m/s",
         "kg" => " kg",
@@ -161,5 +179,58 @@ mod tests {
         assert_eq!(old(35.0, 1.0), (false, 0.0));
         let new: PianoModel = serde_json::from_str(&serde_json::to_string(&PianoModel::default()).unwrap()).unwrap();
         assert_eq!(new.soundboard, PianoModel::default().soundboard);
+    }
+
+    /// A project saved before the equaliser restored on an instance whose
+    /// equaliser is set: every `eq.*` control comes back flat (and so does
+    /// the model the engine gets), those the state holds keep their value.
+    #[test]
+    fn a_state_saved_before_the_equaliser_restores_it_flat() {
+        let params = PianoParams::default();
+        let gain = params.live(LiveParam::EqB2GainDb);
+        // The instance's current settings: a +12 dB bell.
+        let mut state = PluginState { version: String::new(), params: BTreeMap::new(), fields: BTreeMap::new() };
+        state.params.insert("eq.b2.gain_db".into(), ParamValue::F32(12.0));
+        state.params.insert("eq.b2.q".into(), ParamValue::F32(8.0));
+        restore(&params, &state);
+        assert_eq!((gain.value(), params.model().eq.b2.gain_db), (12.0, 12.0));
+        // An old project: no `eq.*`, its model without `eq`.
+        let mut model = serde_json::to_value(PianoModel::default()).unwrap();
+        model.as_object_mut().unwrap().remove("eq").expect("a top-level field");
+        let mut old = PluginState { version: String::new(), params: BTreeMap::new(), fields: BTreeMap::new() };
+        old.params.insert("output_gain_db".into(), ParamValue::F32(-3.0));
+        old.fields.insert("model".into(), model.to_string());
+        fill_missing_eq(&mut old);
+        restore(&params, &old);
+        // (Host parameters are f32: a Q of 0.707 comes back as its f32.)
+        assert!(params.model().eq.bands().iter().all(|b| b.gain_db == 0.0));
+        assert_eq!(params.live(LiveParam::OutputGainDb).value(), -3.0);
+        for (id, p) in &params.live {
+            if id.path().starts_with("eq.") {
+                let flat = PianoModel { eq: Eq::FLAT, ..PianoModel::default() };
+                assert_eq!(p.value(), id.get(&flat) as f32, "{}", id.path());
+            }
+        }
+        // A newer project keeps its own equaliser.
+        let mut new = PluginState { version: String::new(), params: BTreeMap::new(), fields: BTreeMap::new() };
+        new.params.insert("eq.b2.gain_db".into(), ParamValue::F32(-4.0));
+        fill_missing_eq(&mut new);
+        assert!(matches!(new.params["eq.b2.gain_db"], ParamValue::F32(v) if v == -4.0));
+        assert!(matches!(new.params["eq.b2.q"], ParamValue::F32(v) if v == 1.0));
+    }
+
+    /// What the host wrapper does with a state (nice-plug's
+    /// `deserialize_object`, after `filter_state`): set each parameter the
+    /// state holds, then the fields.
+    fn restore(params: &PianoParams, state: &PluginState) {
+        use nice_plug::params::InternalParamMut;
+        let map = params.param_map();
+        for (id, value) in &state.params {
+            let ptr = map.iter().find(|(p, _, _)| p == id).expect("a parameter").1;
+            if let (ParamPtr::FloatParam(p), ParamValue::F32(v)) = (ptr, value) {
+                unsafe { (*p)._internal_set_plain_value(*v) };
+            }
+        }
+        params.deserialize_fields(&state.fields);
     }
 }

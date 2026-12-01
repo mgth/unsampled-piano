@@ -54,6 +54,26 @@ live_params! {
     OutputGainDb => "output_gain_db", output_gain_db;
     Limiter => "limiter", limiter;
     LimiterCeilingDb => "limiter_ceiling_db", limiter_ceiling_db;
+    // The recording chain's equaliser (crate::eq).
+    EqEnabled => "eq.enabled", eq.enabled;
+    EqLowFreq => "eq.low.freq", eq.low.freq;
+    EqLowGainDb => "eq.low.gain_db", eq.low.gain_db;
+    EqLowQ => "eq.low.q", eq.low.q;
+    EqB1Freq => "eq.b1.freq", eq.b1.freq;
+    EqB1GainDb => "eq.b1.gain_db", eq.b1.gain_db;
+    EqB1Q => "eq.b1.q", eq.b1.q;
+    EqB2Freq => "eq.b2.freq", eq.b2.freq;
+    EqB2GainDb => "eq.b2.gain_db", eq.b2.gain_db;
+    EqB2Q => "eq.b2.q", eq.b2.q;
+    EqB3Freq => "eq.b3.freq", eq.b3.freq;
+    EqB3GainDb => "eq.b3.gain_db", eq.b3.gain_db;
+    EqB3Q => "eq.b3.q", eq.b3.q;
+    EqB4Freq => "eq.b4.freq", eq.b4.freq;
+    EqB4GainDb => "eq.b4.gain_db", eq.b4.gain_db;
+    EqB4Q => "eq.b4.q", eq.b4.q;
+    EqHighFreq => "eq.high.freq", eq.high.freq;
+    EqHighGainDb => "eq.high.gain_db", eq.high.gain_db;
+    EqHighQ => "eq.high.q", eq.high.q;
     UnaCordaSoftening => "una_corda_softening", una_corda_softening;
     UnaCordaShift => "una_corda_shift", una_corda_shift;
     HalfBlow => "half_blow", half_blow;
