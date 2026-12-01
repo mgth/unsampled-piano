@@ -74,6 +74,12 @@ const LOUD_FLOOR: f64 = 1.0;
 /// The loudness is read over this window after the onset, s: the attack,
 /// where the ear judges how hard a note is struck.
 const LOUD_WINDOW: f64 = 0.3;
+/// The window's ends, s: a rise before the onset (one frame of [`onset`],
+/// which places it to 5 ms) and a fall over its last 50 ms (2.75 periods of
+/// A1). Cut bare, a bass note's loudness depended by up to 13 phons on its
+/// phase at the cut; tapered, a tone's by less than 0.1.
+const LOUD_RISE: f64 = 0.005;
+const LOUD_FALL: f64 = 0.05;
 /// The layers whose loudness is held, whatever the layers fitted: pp too,
 /// where a technician's needle and the blow show most (pp, mf, ff).
 const LOUD_LAYERS: [u8; 3] = [4, 8, 13];
@@ -285,16 +291,27 @@ fn onset(ch: &[Vec<f32>; 2], sr: f64) -> usize {
     p.iter().position(|&v| v >= 0.01 * peak).unwrap_or(0) * fr
 }
 
-/// The window read for the loudness, per channel, in the render's unit.
+/// The window read for the loudness, per channel, in the render's unit:
+/// [`LOUD_WINDOW`] s from the onset, with [`LOUD_RISE`] s before it, its
+/// ends tapered ([`crate::loudness::taper`]: the fall inside the window,
+/// the rise before the onset) and scaled to keep a steady sound's mean
+/// square.
 fn loud_window(ch: &[Vec<f32>; 2], sr: f64) -> [Vec<f64>; 2] {
+    let rise = (LOUD_RISE * sr) as usize;
     let o = onset(ch, sr);
+    let a = o.saturating_sub(rise);
     let n = (LOUD_WINDOW * sr) as usize;
-    ch.each_ref().map(|c| c[o.min(c.len())..(o + n).min(c.len())].iter().map(|&v| v as f64).collect())
+    ch.each_ref().map(|c| {
+        let mut w: Vec<f64> = c[a.min(c.len())..(o + n).min(c.len())].iter().map(|&v| v as f64).collect();
+        crate::loudness::taper(&mut w, o - a, (LOUD_FALL * sr) as usize);
+        w
+    })
 }
 
 /// Pascals per unit of the model's output at the player, set once so that
-/// its C4-B5 at ff read [`CALIBRATION_SPL`] (the median of the keys).
-fn calibrate(player: &PianoModel, quality: Quality, threads: usize) -> f64 {
+/// its C4-B5 at ff read [`CALIBRATION_SPL`] (the median of the keys), and
+/// the number of attacks rendered for it.
+fn calibrate(player: &PianoModel, quality: Quality, threads: usize) -> (f64, usize) {
     let r = Renderer::from_model(player, quality);
     let sr = f64::from(crate::model::SR);
     let ff = LAYERS.iter().find(|x| x.0 == 13).map_or(100, |x| x.2);
@@ -306,7 +323,7 @@ fn calibrate(player: &PianoModel, quality: Quality, threads: usize) -> f64 {
     });
     let level = median(levels).unwrap_or(0.0);
     // dB SPL = level + 20 log10(pa) + 20 log10(1 / 20 µPa)
-    10f64.powf((CALIBRATION_SPL - 20.0 * (1.0 / 20e-6f64).log10() - level) / 20.0)
+    (10f64.powf((CALIBRATION_SPL - 20.0 * (1.0 / 20e-6f64).log10() - level) / 20.0), keys.len())
 }
 
 /// The loudness of `keys` at `layers`, at the player, in floors: the mean
@@ -650,9 +667,9 @@ fn merged(res: &Results, loud: Vec<((u8, u8), f64)>) -> Meas {
 impl Bench {
     fn new(base: PianoModel, root: &Path, quality: Quality, layers: Vec<u8>, threads: usize) -> Result<Self, String> {
         let player = piano_host::load_listening(&root.join(PLAYER), &base)?;
-        let pa = calibrate(&player, quality, threads);
+        let (pa, notes) = calibrate(&player, quality, threads);
         eprintln!("retouch: loudness at the player, {:.1} Pa per unit of the output ({CALIBRATION_SPL} dB SPL at C4-B5, ff)", pa);
-        Ok(Self { base, player, pa, quality, layers, threads, renders: 0, notes: 0 })
+        Ok(Self { base, player, pa, quality, layers, threads, renders: 0, notes })
     }
 
     fn model(&self, x: &Values) -> PianoModel {
@@ -681,12 +698,13 @@ impl Measurer for Bench {
             let r = Renderer::from_model(&with_tables(&base, x), quality);
             let res = score::render_notes(&r, &[*k], &layers, &[], 1);
             let loud = loudness_notes(&with_tables(&player, x), quality, pa, &[*k], &LOUD_LAYERS, 1);
-            done.lock().unwrap().push((j, merged(&res, loud)));
+            let n = res.len() + loud.len();
+            done.lock().unwrap().push((j, merged(&res, loud), n));
         });
-        let mut out: Vec<(usize, Meas)> = done.into_inner().unwrap();
+        let mut out: Vec<(usize, Meas, usize)> = done.into_inner().unwrap();
         out.sort_by_key(|x| x.0);
         self.renders += items.len();
-        self.notes += out.iter().map(|x| x.1.len()).sum::<usize>();
+        self.notes += out.iter().map(|x| x.2).sum::<usize>();
         eprintln!("  {} renders of one key: {what}, in {:.0} s", items.len(), t.elapsed().as_secs_f64());
         out.into_iter().map(|x| x.1).collect()
     }
@@ -1306,7 +1324,9 @@ fn isolation(bench: &mut Bench, x: &Values, obj: &Objective, free: &[bool]) -> s
         for (&k, one) in keys.iter().zip(&ones) {
             let (mut leak, mut effect): (f64, f64) = (0.0, 0.0);
             let mut worst = String::new();
-            for &l in &bench.layers {
+            let mut layers = bench.layers.clone();
+            layers.extend(LOUD_LAYERS.iter().filter(|l| !bench.layers.contains(l)));
+            for &l in &layers {
                 for m in 0..NM {
                     let g = |s: &Meas| s.get(&(k, l)).and_then(|v| v[m]);
                     if let (Some(a), Some(b)) = (g(one), g(&m_all))
@@ -1358,6 +1378,29 @@ fn loudness_summary<B: Measurer>(search: &Search<B>, before: &Meas, after: &Meas
     out
 }
 
+/// Brings the retouched `tables` within their bounds, the others left as
+/// they are: a value an older range allowed would otherwise be kept
+/// wherever its key's cost did not fall. Returns the keys moved, per table.
+fn within_bounds(x: &mut Values, tables: &[Table]) -> Vec<(Table, Vec<String>)> {
+    let mut moved = Vec::new();
+    for &t in tables {
+        let out: Vec<String> = (0..N)
+            .filter_map(|i| {
+                let (lo, hi) = t.bounds(midi(i));
+                let v = x[t as usize][i];
+                (v < lo || v > hi).then(|| {
+                    x[t as usize][i] = v.clamp(lo, hi);
+                    format!("{} {v:+.3}", note_name(midi(i)))
+                })
+            })
+            .collect();
+        if !out.is_empty() {
+            moved.push((t, out));
+        }
+    }
+    moved
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     mut sources: Vec<Source>,
@@ -1406,6 +1449,9 @@ pub fn run(
         }
     }
     let x_in = x;
+    for (t, out) in within_bounds(&mut x, &opts.tables) {
+        eprintln!("retouch: {} brought within its bounds before the fit at {}", t.name(), out.join(", "));
+    }
     let free = undamped(model, quality);
     let mut bench = Bench::new(*model, root, quality, layers.clone(), opts.threads)?;
     eprintln!("retouch: {} ({}), layers {}, tables {}, smoothness {}", opts.reference, opts.target.name(), lnames.join(", "), opts.tables.iter().map(|t| t.name()).collect::<Vec<_>>().join(", "), opts.smooth);
@@ -1723,6 +1769,21 @@ mod tests {
         let obj = Objective::new(Target::Match, &model, &reference, &[8, 13], &[8, 13], &HashSet::new());
         assert!(!obj.fitted(idx(61)) && obj.fitted(idx(60)));
         assert!((0..N).all(|i| Objective::new(Target::Even, &model, &Meas::new(), &[8, 13], &[8, 13], &HashSet::new()).fitted(i)));
+    }
+
+    #[test]
+    fn an_older_preset_s_values_are_brought_within_the_bounds_retouched() {
+        let mut x: Values = [[0.0; N]; 4];
+        x[Table::Blow as usize][idx(65)] = 0.125;
+        x[Table::Blow as usize][idx(66)] = -0.02;
+        x[Table::Voicing as usize][idx(65)] = 1.5;
+        let moved = within_bounds(&mut x, &[Table::Blow]);
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].1, vec!["F4 +0.125".to_string()]);
+        assert_eq!(x[Table::Blow as usize][idx(65)], Table::Blow.bounds(65).1);
+        assert_eq!(x[Table::Blow as usize][idx(66)], -0.02);
+        // A table not retouched is left as it is.
+        assert_eq!(x[Table::Voicing as usize][idx(65)], 1.5);
     }
 
     #[test]

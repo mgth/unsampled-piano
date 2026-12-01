@@ -2,7 +2,8 @@
 //! (ISO 532-1:2017, method for stationary sounds, free field).
 //!
 //! This is a port of `loudness_zwst_freq` from MoSQITo 1.2.1
-//! (https://github.com/Eomys/MoSQITo, Copyright Eomys, Apache License 2.0),
+//! (https://github.com/Eomys/MoSQITo, Copyright Eomys, Apache License 2.0,
+//! whose text is in `crates/piano-compare/LICENSE-MoSQITo-Apache-2.0`),
 //! with the pieces it calls: the third-octave synthesis of `noct_synthesis`
 //! (third-order Butterworth band filters applied to a fine spectrum),
 //! `_main_loudness` (core loudness of the 20 critical bands) and
@@ -21,8 +22,6 @@
 //!   every level above the seventh). MoSQITo's vectorised version applies no
 //!   correction in that last range (levels of roughly 100-120 dB in the
 //!   25-250 Hz bands); below it the two agree.
-
-// Not called from the tool yet: the measure that uses it comes next.
 
 use realfft::RealFftPlanner;
 
@@ -57,12 +56,46 @@ pub fn sones(p: &[f64], sr: f64) -> f64 {
 
 /// Loudness level in phons of a loudness of `n` sones: 40 + 10 log2 N for
 /// N >= 1, 40 (N + 0.0005)^0.35 below, never under 3 phons (ISO 532-1 /
-/// DIN 45631; MoSQITo's `sone_to_phon` leaves out the 0.0005).
+/// DIN 45631; MoSQITo's `sone_to_phon` leaves out the 0.0005). An undefined
+/// loudness (NaN, from [`sones`] past the method's range) stays undefined:
+/// it must not read as silence.
 pub fn phons(n: f64) -> f64 {
-    if n >= 1.0 {
+    if n.is_nan() {
+        f64::NAN
+    } else if n >= 1.0 {
         40.0 + 10.0 * n.log2()
     } else {
         (40.0 * (n.max(0.0) + 0.0005).powf(0.35)).max(3.0)
+    }
+}
+
+/// Tapers a segment cut out of a longer sound: a raised-cosine rise over its
+/// first `rise` samples and fall over its last `fall`, the whole scaled so
+/// that a steady sound keeps its mean square. [`sones`] reads the segment as
+/// one period of a periodic sound; cut bare, the jump between its two ends
+/// spreads a low note's energy into the higher, more audible bands (a 55 Hz
+/// tone at 80 dB SPL read 64 or 78 phons over 0.3 s depending on its phase
+/// at the cut).
+pub fn taper(p: &mut [f64], rise: usize, fall: usize) {
+    let n = p.len();
+    if n == 0 {
+        return;
+    }
+    let (rise, fall) = (rise.min(n / 2), fall.min(n / 2));
+    let w = |i: usize| -> f64 {
+        let ramp = |j: usize, len: usize| 0.5 - 0.5 * (std::f64::consts::PI * (j as f64 + 0.5) / len as f64).cos();
+        if i < rise {
+            ramp(i, rise)
+        } else if i >= n - fall {
+            ramp(n - 1 - i, fall)
+        } else {
+            1.0
+        }
+    };
+    let energy: f64 = (0..n).map(|i| w(i).powi(2)).sum();
+    let g = (n as f64 / energy).sqrt();
+    for (i, v) in p.iter_mut().enumerate() {
+        *v *= w(i) * g;
     }
 }
 
@@ -452,6 +485,37 @@ mod tests {
         assert!((phons(4.0) - 60.0).abs() < 1e-12);
         assert!((phons(0.5) - 40.0 * 0.5005f64.powf(0.35)).abs() < 1e-12);
         assert_eq!(phons(0.0), 3.0);
+    }
+
+    #[test]
+    fn an_undefined_loudness_stays_undefined() {
+        assert!(sones(&tone(100.0, 126.0), SR).is_nan());
+        assert!(phons(f64::NAN).is_nan());
+    }
+
+    /// A low tone tapered reads the same whatever its phase at the cut, and
+    /// as loud as a steady tone cut where it is periodic.
+    #[test]
+    fn a_tapered_tone_does_not_depend_on_where_it_is_cut() {
+        let at = |f: f64, ph: f64, cut: bool| {
+            let a = 2f64.sqrt() * 2e-5 * 10f64.powf(80.0 / 20.0);
+            let mut x: Vec<f64> = (0..LEN).map(|i| a * (2.0 * std::f64::consts::PI * f * i as f64 / SR + ph).sin()).collect();
+            if cut {
+                taper(&mut x, 240, 2400);
+            }
+            phons(sones(&x, SR))
+        };
+        for f in [55.0, 110.0, 440.0] {
+            let bare: Vec<f64> = (0..8).map(|k| at(f, k as f64 * 0.785, false)).collect();
+            let tapered: Vec<f64> = (0..8).map(|k| at(f, k as f64 * 0.785, true)).collect();
+            let spread = |v: &[f64]| v.iter().copied().fold(f64::MIN, f64::max) - v.iter().copied().fold(f64::MAX, f64::min);
+            eprintln!("{f} Hz: bare {:.2} ({:.2}..), tapered {:.2} ({:.2}..)", spread(&bare), bare[0], spread(&tapered), tapered[0]);
+            assert!(spread(&tapered) < 0.5, "{f} Hz: {tapered:?}");
+            // 110 and 440 Hz fit whole periods in 0.3 s: the bare cut is exact there.
+            if f != 55.0 {
+                assert!((tapered[0] - bare[0]).abs() < 0.5, "{f} Hz: {} against {}", tapered[0], bare[0]);
+            }
+        }
     }
 
     #[test]
