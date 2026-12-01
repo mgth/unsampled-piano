@@ -146,7 +146,7 @@ impl Table {
         match self {
             Table::Voicing => 0.3,
             Table::Strike => 0.03,
-            Table::Blow => 0.1,
+            Table::Blow => 0.05,
             Table::Unison => 0.5,
         }
     }

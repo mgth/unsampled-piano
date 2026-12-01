@@ -15,7 +15,7 @@ The model's laws run smoothly along the keyboard, and what varies from key to ke
 | `voicing` | needling a hammer softer, filing or hardening it | felt stiffness Q0 × (1 + v) | −0.5 to +1 |
 | `unison` | how close the key's strings are tuned | the unison's width × (1 + v), never under the law's least spread | −1 to +2 |
 | `strike` | the hammer's place on its shank, the strike line | strike point's share of the length × (1 + v) | ±0.05, ±0.15 in the top octave |
-| `blow` | let-off, blow distance, the key's friction | hammer speed × (1 + v) | ±0.15 |
+| `blow` | let-off, blow distance, the key's friction | hammer speed × (1 + v) | ±0.05 |
 
 In the file, only the keys that are set, as pairs of MIDI note and value:
 
@@ -41,9 +41,13 @@ On A5 of the Concert grand, velocity 85 (dB re the key untouched):
 | `blow` +0.15 | +1.5 | +1.6 | +1.5 | +2.2 | +2.7 |
 | `blow` −0.15 | −1.9 | −1.9 | −1.9 | −2.6 | −3.5 |
 
-So, as on a real piano: voicing sets the note's brightness and hardly its fundamental; the unison sets how the note holds; the blow sets its level, by a decibel or two at most within what an action allows. None of them lifts a fundamental by 5 dB: a note the board starves can be made to stand level with its neighbours by ear, not made equal to them on a spectrum.
+(The blow's rows are at ±0.15, three times its range, to show the shape of its effect: within ±0.05 it moves the level by about half a decibel.)
+
+So, as on a real piano: voicing sets the note's brightness and hardly its fundamental; the unison sets how the note holds; the blow sets its level, by half a decibel at most within what a regulated action allows. None of them lifts a fundamental by 5 dB: a note the board starves can be made to stand level with its neighbours by ear, not made equal to them on a spectrum.
 
 `voicing`, `unison` and `strike` shape the instrument as it is built; `blow` is read when the key is struck.
+
+**The blow's range** is an estimate, not a measurement. No published study gives how much a hammer's speed differs from key to key at the same touch, and those that compared keys of one grand found no difference in the action's behaviour (Goebl, Bresin & Galembo 2005, after Askenfelt & Jansson). A technician regulates an action to be even and evens the tone by voicing, not by the blow. From the tolerances of a regulation (blow distance 47 ± 0.5 mm and key dip 10 ± 0.1 mm, about ±1 % each), the let-off (2 to 3 mm: a millimetre more costs a hammer at 0.5 m/s about 4 % of its speed in its free flight against gravity, nothing at ff) and the friction (a few grams out of some 50 g of down weight, felt at pp only), a regulated action is even within a few per cent: ±0.05. The range was ±0.15 until 2026-11-29, and the retouch then used the blow at +0.135 as a lever on brightness (F4).
 
 ## Fitting them
 

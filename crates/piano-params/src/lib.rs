@@ -199,7 +199,7 @@ impl KeyTable {
 /// The technician's tables, in the order a technician works: the action's
 /// regulation, the strike point, the voicing, the unisons.
 pub const KEY_TABLES: &[KeyTable] = &[
-    KeyTable { name: "blow", label: "Regulation (hammer speed)", acts_on: "the hammer's speed for the same blow", min: -0.15, max: 0.15 },
+    KeyTable { name: "blow", label: "Regulation (hammer speed)", acts_on: "the hammer's speed for the same blow", min: -0.05, max: 0.05 },
     KeyTable { name: "strike", label: "Strike point", acts_on: "the strike point's share of the length", min: -0.15, max: 0.15 },
     KeyTable { name: "voicing", label: "Voicing (felt hardness)", acts_on: "the felt's hardness", min: -0.5, max: 1.0 },
     KeyTable { name: "unison", label: "Unison width", acts_on: "the detuning of the key's strings", min: -1.0, max: 2.0 },
