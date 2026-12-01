@@ -114,6 +114,12 @@ impl Plugin for Piano {
         self.shared.params.clone()
     }
 
+    /// A state saved before a host parameter existed: see
+    /// [`params::fill_missing_eq`].
+    fn filter_state(state: &mut PluginState) {
+        params::fill_missing_eq(state);
+    }
+
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
         editor::create(self.shared.clone(), self.editor_state.clone())
     }

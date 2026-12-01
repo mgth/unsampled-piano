@@ -65,10 +65,15 @@ const HELP: &[(&str, &str, &str)] = &[
          instrument; its settings are a matter of taste, or fitted to a recording, never measured on \
          a piano. It must not be used to hide a fault of the instrument's model: a tone that is \
          wrong is fixed where it comes from. On, and flat (every gain 0 dB), by default.",
-        "Six RBJ Audio EQ Cookbook biquads in series (transposed direct form II, f64 state), one \
-         set per output channel, after everything else the engine does (output gain, noises, \
-         body, room), before the limiter. A band at exactly 0 dB is not computed, nor is the \
-         equaliser when this is under 0.5: flat, the output is bit for bit what it is without it.",
+        "Six bands in series with the RBJ Audio EQ Cookbook's responses, computed as trapezoidal \
+         state-variable filters (Zavalishin/Simper, f64), one set per output channel, after \
+         everything else the engine does (output gain, noises, body, room), before the limiter. \
+         A change applies from its event's frame and ramps over 20 ms, so automation does not \
+         click; in this structure the filters' state cannot grow in silence however fast the \
+         settings move, so automation cannot make them unstable. A band at exactly 0 dB is not \
+         computed once its ramp to flat has run out, nor is the equaliser when this is under 0.5: \
+         flat, the output is bit for bit what it is without it. A value that is not finite counts \
+         as 0 dB.",
     ),
     (
         "eq.low.freq",

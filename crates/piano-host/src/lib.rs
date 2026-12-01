@@ -246,6 +246,23 @@ mod tests {
         assert_eq!(with_listening(&old, &m).eq, Eq::FLAT);
     }
 
+    /// A preset with an equaliser value that is not finite does not load:
+    /// the error names the field.
+    #[test]
+    fn a_non_finite_equaliser_value_is_an_error_naming_it() {
+        for (text, field) in [
+            ("[eq.b2]\ngain_db = nan\n", "eq.b2.gain_db"),
+            ("[eq.low]\nfreq = inf\n", "eq.low.freq"),
+            ("[eq.high]\nq = -inf\n", "eq.high.q"),
+            ("[eq]\nenabled = nan\n", "eq.enabled"),
+        ] {
+            let e = toml::from_str::<PianoModel>(text).unwrap_err().to_string();
+            assert!(e.contains(field), "{text:?}: {e}");
+            let e = overlay_preset(&PianoModel::default(), text).unwrap_err();
+            assert!(e.contains(field), "{text:?} laid over: {e}");
+        }
+    }
+
     #[test]
     fn listening_overlay_keeps_the_instrument() {
         let mut inst = PianoModel { hardness: 0.77, ..Default::default() };
