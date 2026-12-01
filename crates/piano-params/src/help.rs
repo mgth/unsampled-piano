@@ -966,8 +966,13 @@ const HELP: &[(&str, &str, &str)] = &[
          same blow on the key. Let-off, blow distance and the key's friction differ a little \
          from key to key, and regulating an action is evening them out. 0 is the law, +0.05 a \
          hammer 5 % faster, about half a decibel louder and slightly brighter.",
-        "The hammer's speed for that key × (1 + v), after the velocity law and the soft pedal. A \
-         well regulated action is even within a few per cent; ±0.15 is a wide range.",
+        "The hammer's speed for that key × (1 + v), after the velocity law and the soft pedal. \
+         ±0.05 is an estimate, not a measurement: no published study gives the spread of hammer \
+         speed from key to key, and those that compared keys found none (Goebl, Bresin & Galembo \
+         2005). Regulation is held to about ±1 % on blow distance and key dip (47 ± 0.5 mm, \
+         10 ± 0.1 mm), a millimetre more let-off costs about 4 % of a 0.5 m/s hammer's speed in \
+         its free flight against gravity and nothing at ff, and a few grams of friction matter \
+         only at pp: a few per cent in all for a regulated action.",
     ),
     (
         "soundboard.structure.grip_pin_stiffness",

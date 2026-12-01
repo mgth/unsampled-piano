@@ -20,6 +20,7 @@ eframe.workspace = true
 egui.workspace = true
 cpal = { workspace = true, features = ["pipewire", "jack"] }
 hound.workspace = true
+realfft.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -3622,6 +3622,7 @@ dependencies = [
  "piano-core",
  "piano-host",
  "piano-params",
+ "realfft",
  "serde",
  "serde_json",
  "toml",
