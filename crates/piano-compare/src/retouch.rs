@@ -281,7 +281,9 @@ fn measure_name(m: usize) -> &'static str {
 
 /// First sample of the first 5 ms frame whose power (summed over the
 /// channels) reaches 1 % of the strongest frame's: the onset of the
-/// comparison tool's measures.
+/// loudness window alone. The comparison tool's other measures find theirs
+/// sample by sample (`piano_analysis::inharm::onset_channels`), and the two can differ: a
+/// brief click before the note counts there, not here.
 fn onset(ch: &[Vec<f32>; 2], sr: f64) -> usize {
     let fr = ((0.005 * sr) as usize).max(1);
     let p: Vec<f64> = (0..ch[0].len().div_ceil(fr))
@@ -1380,7 +1382,10 @@ fn loudness_summary<B: Measurer>(search: &Search<B>, before: &Meas, after: &Meas
 
 /// Brings the retouched `tables` within their bounds, the others left as
 /// they are: a value an older range allowed would otherwise be kept
-/// wherever its key's cost did not fall. Returns the keys moved, per table.
+/// wherever its key's cost did not fall. A value moved goes to the grid
+/// inside the bounds ([`on_grid`]), which the preset's `f32` keeps exactly:
+/// the bound itself (0.05) would read back above it. Returns the keys
+/// moved, per table.
 fn within_bounds(x: &mut Values, tables: &[Table]) -> Vec<(Table, Vec<String>)> {
     let mut moved = Vec::new();
     for &t in tables {
@@ -1389,7 +1394,7 @@ fn within_bounds(x: &mut Values, tables: &[Table]) -> Vec<(Table, Vec<String>)> 
                 let (lo, hi) = t.bounds(midi(i));
                 let v = x[t as usize][i];
                 (v < lo || v > hi).then(|| {
-                    x[t as usize][i] = v.clamp(lo, hi);
+                    x[t as usize][i] = on_grid(t, midi(i), v);
                     format!("{} {v:+.3}", note_name(midi(i)))
                 })
             })
@@ -1453,7 +1458,9 @@ pub fn run(
         eprintln!("retouch: {} brought within its bounds before the fit at {}", t.name(), out.join(", "));
     }
     let free = undamped(model, quality);
-    let mut bench = Bench::new(*model, root, quality, layers.clone(), opts.threads)?;
+    // Calibrated on the instrument the fit starts from (its tables brought
+    // within their bounds), which the first render measures too.
+    let mut bench = Bench::new(with_tables(model, &x), root, quality, layers.clone(), opts.threads)?;
     eprintln!("retouch: {} ({}), layers {}, tables {}, smoothness {}", opts.reference, opts.target.name(), lnames.join(", "), opts.tables.iter().map(|t| t.name()).collect::<Vec<_>>().join(", "), opts.smooth);
     let all: Vec<u8> = (LOW..=HIGH).collect();
     let base = bench.measure(&x, &all, "the model as it is, every key");
@@ -1780,7 +1787,11 @@ mod tests {
         let moved = within_bounds(&mut x, &[Table::Blow]);
         assert_eq!(moved.len(), 1);
         assert_eq!(moved[0].1, vec!["F4 +0.125".to_string()]);
-        assert_eq!(x[Table::Blow as usize][idx(65)], Table::Blow.bounds(65).1);
+        let v = x[Table::Blow as usize][idx(65)];
+        let hi = Table::Blow.bounds(65).1;
+        assert!(v <= hi && v > hi - QUANTUM, "{v}");
+        // The preset keeps it in f32: it must read back within the bound.
+        assert_eq!(f64::from(v as f32), v);
         assert_eq!(x[Table::Blow as usize][idx(66)], -0.02);
         // A table not retouched is left as it is.
         assert_eq!(x[Table::Voicing as usize][idx(65)], 1.5);
