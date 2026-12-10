@@ -75,7 +75,8 @@ pub(crate) fn list<C: PianoControl>(server: &Server<C>) -> Vec<Json> {
             "title": "Load a preset",
             "description": "Loads a preset into the playing instrument. An instrument preset (instruments/…) \
                 keeps the current listening set-up (microphones, lid, room); a listening preset \
-                (listening/…) changes only that set-up; a preset elsewhere replaces everything. Give a \
+                (listening/…) changes only that set-up, a touch (touch/…) only the velocity law; a \
+                preset elsewhere replaces everything. Give a \
                 name from the preset folder or a file path; \"as\" overrides how it is applied.",
             "inputSchema": {
                 "type": "object",
@@ -340,11 +341,12 @@ struct Preset {
 }
 
 /// The presets of a folder laid out like the interface expects:
-/// `instruments/[<family>/]*.toml` and `listening/[<group>/]*.toml`, else
+/// `instruments/[<family>/]*.toml`, `listening/[<group>/]*.toml` and
+/// `touch/*.toml` (laid over the sound, as a listening set-up is), else
 /// loose `*.toml` files (whole presets).
 fn discover(dir: &Path) -> Vec<Preset> {
     let mut out = Vec::new();
-    let roots = [("instruments", PresetKind::Instrument), ("listening", PresetKind::Listening)];
+    let roots = [("instruments", PresetKind::Instrument), ("listening", PresetKind::Listening), ("touch", PresetKind::Listening)];
     if roots.iter().any(|(r, _)| dir.join(r).is_dir()) {
         for (root, kind) in roots {
             let base = dir.join(root);
@@ -363,14 +365,14 @@ fn id(dir: &Path, path: &Path) -> String {
     rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
-/// From the folder a file sits in.
+/// From the folder a file sits in: a listening set-up or a touch is laid
+/// over the sound ([`piano_host::is_overlay`]).
 fn kind_of(path: &Path) -> PresetKind {
-    let parts: Vec<_> = path.parent().into_iter().flat_map(Path::components).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    match parts.iter().rev().find(|c| *c == "listening" || *c == "instruments").map(String::as_str) {
-        Some("listening") => PresetKind::Listening,
-        Some(_) => PresetKind::Instrument,
-        None => PresetKind::Full,
+    if piano_host::is_overlay(path) {
+        return PresetKind::Listening;
     }
+    let parts: Vec<_> = path.parent().into_iter().flat_map(Path::components).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    if parts.iter().any(|c| c == "instruments") { PresetKind::Instrument } else { PresetKind::Full }
 }
 
 fn subdirs(dir: &Path) -> Vec<PathBuf> {
@@ -400,6 +402,10 @@ mod tests {
         assert_eq!(kind_of(Path::new("presets/listening/Room/dry.toml")), PresetKind::Listening);
         assert_eq!(kind_of(Path::new("/x/instruments/Grand/a.toml")), PresetKind::Instrument);
         assert_eq!(kind_of(Path::new("presets/default.toml")), PresetKind::Full);
+        assert_eq!(kind_of(Path::new("archive/presets/touch/recorded_performances.toml")), PresetKind::Listening);
+        // The nearest folder decides: a touch inside an instrument family is laid over it.
+        assert_eq!(kind_of(Path::new("/x/instruments/touch/a.toml")), PresetKind::Listening);
+        assert_eq!(kind_of(Path::new("/x/listening/instruments/a.toml")), PresetKind::Instrument);
     }
 
     #[test]
@@ -408,6 +414,7 @@ mod tests {
         let ids: Vec<(String, PresetKind)> = discover(&dir).into_iter().map(|p| (p.id, p.kind)).collect();
         assert!(ids.contains(&("instruments/Character/honky_tonk".into(), PresetKind::Instrument)), "{ids:?}");
         assert!(ids.contains(&("listening/Room/dry".into(), PresetKind::Listening)), "{ids:?}");
+        assert!(ids.contains(&("touch/recorded_performances".into(), PresetKind::Listening)), "{ids:?}");
         assert!(!ids.iter().any(|(i, _)| i == "default"), "loose files are not offered in a structured folder");
     }
 }

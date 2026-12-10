@@ -402,8 +402,11 @@ The gap is in the loud chord notes of the middle. Recording minus model, played-
 |---|---|---|---|---|---|
 | lone notes | −1.3 | −0.2 | +1.7 | +3.3 | — |
 | chord notes | −0.8 | +1.4 | +2.0 | +7.3 | +8.6 |
+| chord notes, partial 1 > 60 Hz from every partial of the others | −0.8 | +1.3 | +2.3 | +6.5 | +8.6 |
 
-The 5.6 m/s law takes the chord gap at 81–90 from +7.3 to +6.4 dB and speeds up every lone note, which were within 1–3 dB. It is not a saturation of the model: on isolated notes partial 1 rises steadily to 5.6 m/s (C4 +12.7 dB from velocity 60 to 127), and the limiter did not act (peaks under −1 dBFS). Why loud chords gain more on the real piano is not known.
+The attack window (45 ms) does not resolve every chord: its Hann main lobe spans ±44 Hz, wider than the 3 % the bench keeps between partial 1 and the other notes' partials, and two such partials read differently with their relative phase (a two-note test, keys 49 and 51 at equal levels, moved partial 1 of 49 by 8.3 dB). The third row keeps the chord notes whose partial 1 lies more than 60 Hz from every partial of the notes struck with it, out of the main lobe: the gap stays (+6.5 dB at 81–90). It rests on few notes (28 at 81–90, 7 above), and the leak still adds to the spread of the other chord notes.
+
+The 5.6 m/s law takes the chord gap at 81–90 from +7.3 to +6.4 dB. It does so by widening the whole range: the two laws cross at velocity 62–63, the faster one is slower below (0.77 against 0.84 m/s at 40) and faster above, where it raises the loud lone notes as well, which were within 1–3 dB. It is not a saturation of the model: on isolated notes partial 1 rises steadily to 5.6 m/s (C4 +12.7 dB from velocity 60 to 127), and the limiter did not act (peaks under −1 dBFS). Why loud chords gain more on the real piano is not known.
 
 Brightness, share of 2–4 kHz at the onset of lone notes at f (velocity 81–127, dB):
 
@@ -413,9 +416,11 @@ Brightness, share of 2–4 kHz at the onset of lone notes at f (velocity 81–12
 | played-back law | −17.1 | −18.1 | −21.2 |
 | performances law | −16.6 | −17.6 | −20.3 |
 
-In the middle and the treble the model brightens less with velocity than the recording whatever the law (centroid +4.2 to +5.0 % per 10 steps in the middle against +6.9). In the bass it is too bright at every velocity, and brightens too fast (centroid +11.8 % per 10 steps on the played-back law, +13.2 on the performances law, +9.5 recorded); the faster law makes it worse. Above velocity ~105 nothing is measured: Liang's pieces stop at 108, and 0.6 % of MAESTRO's notes reach 105.
+In the middle and the treble the model brightens less with velocity than the recording whatever the law (centroid +4.2 to +5.0 % per 10 steps in the middle against +6.9). In the bass it is too bright at every velocity, and brightens too fast (centroid +11.8 % per 10 steps on the played-back law, +13.2 on the performances law, +9.5 recorded); the faster law makes it worse. Above velocity ~105 the performances say little: Liang's pieces stop at 108, and 0.6 % of MAESTRO's notes reach 105. The isolated notes go further, BiVib's to 111, and velocity 127 is the law's extrapolation either way.
 
-The default is again the played-back law (`VelocityLaw::PLAYBACK`): it is measured on isolated notes, on the scale both the Disklavier's files and its playback use. The loud chords of the middle and the bass's brightness are separate gaps, which the faster law hid in part on the level and worsened on the timbre. `archive/presets/touch/recorded_performances.toml` stays as an overlay.
+The default is again the played-back law (`VelocityLaw::PLAYBACK`). It is fitted on measured levels of isolated notes (BiVib's ten velocities, 12 to 111; Liang's 49, 80 and 96), relative to velocity 100, on the scale both the Disklavier's files and its playback use; its speeds in m/s are the model's, anchored at velocity 100 on 2.8 m/s, the speed the felt and the brightness were set at (docs/brightness.md), not measured on the hammers. The loud chords of the middle and the bass's brightness are separate gaps, which the faster law hid in part on the level and worsened on the timbre.
+
+The performances law stays as an overlay, `archive/presets/touch/recorded_performances.toml`, in the source tree only (the installers copy `presets/`, not `archive/`). It is laid over an instrument, which keeps everything else (its tuning among them): `unsampled-piano-render --listening archive/presets/touch/recorded_performances.toml`, or the MCP's `load_preset` with its path, which reads a `touch/` folder as an overlay (`"as": "listening"` forces it for a file elsewhere).
 
 ## Channel-power protocol details
 

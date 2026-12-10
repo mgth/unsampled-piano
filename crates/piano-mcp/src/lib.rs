@@ -37,7 +37,7 @@ at once. Parameters are named by their path in the preset (\"damper.fall_time\",
 Live parameters apply immediately; the others rebuild the instrument in about 0.1 s while held notes keep \
 sounding. Start with list_params (filter by word or group), read get for what a parameter does physically \
 before changing it, change one thing at a time and tell the user what to listen for. Instrument presets \
-keep the listening set-up (microphones, lid, room); listening presets keep the instrument.";
+keep the listening set-up (microphones, lid, room); listening and touch presets keep the instrument.";
 
 /// Starts the server on `addr` ("127.0.0.1:7426") on its own thread;
 /// returns the endpoint's URL. `presets`: the preset folder offered by
