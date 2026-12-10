@@ -68,7 +68,11 @@ impl EvenPass {
             if let Some(job) = &self.job {
                 let secs = job.started.elapsed().as_secs();
                 let bar = egui::ProgressBar::new(job.progress.fraction()).desired_width(220.0).text(format!("{}  {}:{:02}", job.progress.stage(), secs / 60, secs % 60));
-                ui.add(bar).on_hover_text("Rendering the treble offline at the lowest priority; the places are set once it is over");
+                ui.add(bar).on_hover_text(
+                    "Rendering the treble offline at the lowest priority. The orange ticks on the strip are the places as they \
+                     stand: the best tried so far at each key, then the choice along the keyboard, then what a render bore out. \
+                     They are set on the instrument once the pass is over.",
+                );
                 if ui.button("Stop").on_hover_text("Stops the pass; nothing is set").clicked() {
                     job.progress.cancel.store(true, Ordering::Relaxed);
                 }
@@ -85,6 +89,11 @@ impl EvenPass {
         if self.job.is_none() && self.stale(model) {
             ui.label(RichText::new("The instrument has changed since the treble was evened: run it again to follow it.").weak().italics());
         }
+    }
+
+    /// The places of the pass running, as they stand.
+    pub fn places(&self) -> Vec<(u8, f64)> {
+        self.job.as_ref().map_or_else(Vec::new, |j| j.progress.places())
     }
 
     fn start(&mut self, ctx: &egui::Context, from: PianoModel) {

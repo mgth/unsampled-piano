@@ -231,12 +231,30 @@ pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, sha
     }
     let mut x = x;
     let mut trials: Vec<(f64, Notes)> = Vec::new();
+    // The best place tried so far at each key, for a display that follows.
+    let best_so_far = |trials: &[(f64, Notes)]| -> Vec<(u8, f64)> {
+        tk.iter()
+            .map(|&k| {
+                let i = idx(k);
+                let mut best = (x[i], judge.cost(k, base) + COST_PER_MM * x[i].abs());
+                for (g, r) in trials.iter().filter(|(g, _)| *g != x[i] && allowed(&line, k, *g)) {
+                    let c = judge.cost(k, r) + COST_PER_MM * g.abs() + GAIN;
+                    if c < best.1 {
+                        best = (*g, c);
+                    }
+                }
+                (k, best.0)
+            })
+            .collect()
+    };
+    bench.progress.set_places(best_so_far(&trials));
     for g in GRID {
         let mut xg = x;
         for &k in tk.iter().filter(|&&k| allowed(&line, k, g)) {
             xg[idx(k)] = g;
         }
         trials.push((g, bench.render(&with_strike(model, &xg), &tk, &format!("treble at {g:+} mm"))?));
+        bench.progress.set_places(best_so_far(&trials));
     }
     let (lo, hi) = bounds();
     let chain: Vec<(usize, Vec<(f64, f64)>)> = tk
@@ -253,6 +271,8 @@ pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, sha
     for (c, &j) in chain.iter().zip(&pick) {
         cand[c.0] = c.1[j].0;
     }
+    let shown = |v: &[f64; 88]| tk.iter().map(|&k| (k, v[idx(k)])).collect::<Vec<_>>();
+    bench.progress.set_places(shown(&cand));
     let mut final_r = None;
     if cand != x {
         let r = bench.render(&with_strike(model, &cand), &tk, "treble, candidate")?;
@@ -263,6 +283,7 @@ pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, sha
                 kept[i] = x[i];
             }
         }
+        bench.progress.set_places(shown(&kept));
         final_r = Some(if kept == cand { r } else { bench.render(&with_strike(model, &kept), &tk, "treble, kept")? });
         x = kept;
     }

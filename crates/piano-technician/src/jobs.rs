@@ -20,6 +20,10 @@ pub struct Progress {
     pub cancel: AtomicBool,
     /// What it is rendering now.
     pub stage: Mutex<String>,
+    /// The places as they stand (key, value), for a display that follows
+    /// the pass: the best tried so far at each key, then the choice along
+    /// the keyboard, then what the last render bore out.
+    pub places: Mutex<Vec<(u8, f64)>>,
 }
 
 impl Progress {
@@ -30,6 +34,16 @@ impl Progress {
 
     pub fn stage(&self) -> String {
         self.stage.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    pub fn places(&self) -> Vec<(u8, f64)> {
+        self.places.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn set_places(&self, p: Vec<(u8, f64)>) {
+        if let Ok(mut g) = self.places.lock() {
+            *g = p;
+        }
     }
 
     fn set_stage(&self, s: &str) {
