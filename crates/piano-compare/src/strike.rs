@@ -159,7 +159,13 @@ fn comb_moves(model_read: &BTreeMap<u8, f64>, ref_read: &BTreeMap<u8, f64>, join
         .iter()
         .filter_map(|&k| {
             let (lo, hi) = Table::Strike.bounds(k);
-            let v = quantise(x_in[idx(k)] + rd[&k] - md[&k]).clamp(lo, hi);
+            // (A correction that rounds to nothing leaves the stored value
+            // as it is, between grid points or not.)
+            let miss = rd[&k] - md[&k];
+            if quantise(miss) == 0.0 {
+                return None;
+            }
+            let v = quantise(x_in[idx(k)] + miss).clamp(lo, hi);
             (v != x_in[idx(k)]).then_some((k, v))
         })
         .collect()
@@ -246,8 +252,10 @@ fn rms(v: &[f64]) -> f64 {
 }
 
 /// Partials 2 and 3 against the first at the attack (dB), of one note.
+/// A partial at the analysis's floor is not read: its true level lies
+/// anywhere below, and two of them would read as an exact tie.
 fn balance(a: &crate::measure::Analysis) -> [Option<f64>; 2] {
-    let p = |k: usize| a.partials.get(k).copied().flatten().map(|v| v as f64);
+    let p = |k: usize| a.partials.get(k).copied().flatten().filter(|&v| v > crate::measure::PARTIAL_FLOOR_DB).map(|v| v as f64);
     let p1 = p(0);
     [1, 2].map(|k| Some(p(k)? - p1?))
 }
@@ -561,7 +569,7 @@ pub fn run(
                 err.len(),
                 rms(&err),
                 rms(&spread),
-                if ok { "trusted" } else { "not used" }
+                if ok { "passes" } else { "fails" }
             );
             combinations.push(json!({ "from": note_name(lo), "to": note_name(hi), "layers": names, "keys_read": err.len(), "error_mm_rms": rms(&err), "model_spread_mm_rms": rms(&spread), "trusted": ok }));
             trusted_on.insert((o, ls), ok);
@@ -766,7 +774,7 @@ pub fn run(
         );
     }
     if !combinations.is_empty() {
-        let _ = writeln!(md, "\nWhat decides: the same check on the layers each key is read on with the reference (a key is judged only where its octave passes on its layers):\n\n| keys | layers | keys read | error (mm rms) | the model's spread (mm rms) | used |\n|---|---|---|---|---|---|");
+        let _ = writeln!(md, "\nThe same check on the layers each key is read on with the reference (a key goes on only where its octave passes on its layers; what is used is decided below):\n\n| keys | layers | keys read | error (mm rms) | the model's spread (mm rms) | passes |\n|---|---|---|---|---|---|");
         for c in &combinations {
             let names: Vec<&str> = c["layers"].as_array().map(|v| v.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
             let _ = writeln!(
@@ -963,6 +971,27 @@ mod tests {
         let (kept, rec) = as_fitted_check(&read, &truth, keys);
         assert!(kept.is_empty(), "{kept:?}");
         assert!(rec.iter().any(|r| r["trusted"] == false));
+    }
+
+    /// A partial at the analysis's floor gives no balance: two of them would
+    /// read as an exact tie whatever their true levels.
+    #[test]
+    fn a_floored_partial_gives_no_balance() {
+        let floor = crate::measure::PARTIAL_FLOOR_DB;
+        let a = |p: Vec<Option<f32>>| crate::measure::Analysis { values: Vec::new(), partials: p, level_db: None };
+        assert_eq!(balance(&a(vec![Some(0.0), Some(-20.0), Some(floor)])), [Some(-20.0), None]);
+        assert_eq!(balance(&a(vec![Some(0.0), Some(floor), Some(-30.0)])), [None, Some(-30.0)]);
+    }
+
+    /// A key whose comb already matches keeps its stored value, between
+    /// grid points or not.
+    #[test]
+    fn a_matched_key_keeps_its_value_off_the_grid() {
+        let keys: Vec<u8> = (48..60).collect();
+        let mut x_in = [0.0; 88];
+        x_in[idx(59)] = 0.1;
+        let read: BTreeMap<u8, f64> = keys.iter().map(|&k| (k, 0.3 * (k as f64 - 54.0) + x_in[idx(k)])).collect();
+        assert!(comb_moves(&read, &read, &keys, &x_in).is_empty());
     }
 
     /// A layer asked twice counts once, with a reference or without.
