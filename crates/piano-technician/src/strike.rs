@@ -175,16 +175,21 @@ impl Treble {
         let mut rows: BTreeMap<u8, Vec<Row>> = BTreeMap::new();
         for &l in layers {
             for w in 0..2 {
-                let ms = series(model, l, w);
-                let mt = trend(&ms);
+                let mut ms = series(model, l, w);
                 let reference = match aim {
                     Aim::Even => None,
                     Aim::Match(r) => {
-                        let rs = series(r, l, w);
+                        // Both trends on the keys read on both sides at this
+                        // layer, so that a key missing on one side moves
+                        // neither.
+                        let mut rs = series(r, l, w);
+                        ms.retain(|k, _| rs.contains_key(k));
+                        rs.retain(|k, _| ms.contains_key(k));
                         let rt = trend(&rs);
                         Some((rs, rt))
                     }
                 };
+                let mt = trend(&ms);
                 for k in TREBLE_FROM..=HIGH {
                     if shared.contains(&(k, l)) || !ms.contains_key(&k) {
                         continue;

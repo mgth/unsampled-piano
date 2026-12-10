@@ -22,7 +22,7 @@ A step is kept in either of two cases:
 
 Each of the 66 parameters is tried up, then down, with up to three steps in a direction that keeps improving. Passes repeat until one keeps nothing. The steps are then halved, and the search stops when a pass at half steps keeps nothing.
 
-No trial leaves C8's hammer outside a real grand's 1/12 to 1/17 of its string (Conklin, docs/steinway_d_gaps.md) where it strikes as played: the law, the hammers' hanging spread, the `[technician]` table and the felt's clearance of the capo bar, which the comparison tool tells (`--c8-strike`). A start outside that range stops the search: it is the preset's to fix first.
+No trial leaves C8's hammer outside a real grand's 1/12 to 1/17 of its string (Conklin, docs/steinway_d_gaps.md), on the law alone nor where it strikes as played (the law, the hammers' hanging spread, the `[technician]` table and the felt's clearance of the capo bar): the comparison tool tells both (`--c8-strike`). A start outside that range stops the search: it is the preset's to fix first.
 
 The first run took 794 trials over six passes. They kept 8, 5, 1, 0, 1 and 0 steps.
 
