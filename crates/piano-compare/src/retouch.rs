@@ -64,7 +64,7 @@ const NM: usize = MEASURES.len();
 const CLIP: f64 = 4.0;
 /// The trend along the keyboard and the choice along it, shared with the
 /// strike point's pass and the player (piano_technician::keyboard).
-pub(crate) use piano_technician::keyboard::{chain_choice, median, trend};
+pub(crate) use piano_technician::keyboard::{chain_choice, median, trend, SPAN};
 /// A key is fitted when it has this many residuals over its layers and
 /// measures.
 const MIN_ROWS: usize = 6;

@@ -191,7 +191,10 @@ impl Treble {
                 };
                 let mt = trend(&ms);
                 for k in TREBLE_FROM..=HIGH {
-                    if shared.contains(&(k, l)) || !ms.contains_key(&k) {
+                    // (A key with no other within its trend's reach would be
+                    // its own trend: nothing to judge it against.)
+                    let alone = !ms.range(k.saturating_sub(SPAN as u8)..=k.saturating_add(SPAN as u8)).any(|(&j, _)| j != k);
+                    if shared.contains(&(k, l)) || !ms.contains_key(&k) || alone {
                         continue;
                     }
                     let offset = match &reference {

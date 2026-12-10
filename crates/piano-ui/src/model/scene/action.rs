@@ -1058,42 +1058,58 @@ impl Upright {
     fn hammer(&self, c: &Ctx, m: u8) -> Hammer {
         let n = c.model.note(m);
         let ends = c.ends[(m - 21) as usize];
-        let sy = |t: f64| -string_z(c.sb, ends, m, drawn_share(c.model, c.sb, ends, m, t));
+        let ((ax, _), (bx, _), _) = ends;
         let mass = n.hammer.mass_kg;
         let size = ((mass - 0.0054) / (0.011 - 0.0054)).clamp(0.0, 1.0);
-        // As the hammers hang: the shank's lean that brings the crown to the
-        // strings' plane, at rest, on them and checked.
-        let (r, phi) = (U_SHANK_L.hypot(U_CROWN), U_CROWN.atan2(U_SHANK_L));
-        let at = |y: f64| ((y - self.pivot.0) / r).clamp(-1.0, 1.0).asin() - phi;
+        // Where the strings are struck at `t` of their length (along, up):
+        // their plane, and the height of that point of the drawn string
+        // (plate x runs down; the action's strike height is the hammers'
+        // line's at its middle).
+        let (p0, p1) = self.pivot;
+        let strike = p1 + U_SHANK_L;
+        let contact = |t: f64| {
+            let s = drawn_share(c.model, c.sb, ends, m, t);
+            (-string_z(c.sb, ends, m, s), strike - (ax + s * (bx - ax) - c.hx))
+        };
+        // The head's place along its shank and the shank's lean that put
+        // the crown on a point.
+        let solve = |(y, z): (f64, f64)| {
+            let (dy, dz) = (y - p0, z - p1);
+            let reach = dy.hypot(dz);
+            let l = (reach * reach - U_CROWN * U_CROWN).max(0.0).sqrt();
+            (l, dy.atan2(dz) - U_CROWN.atan2(l))
+        };
+        // As the hammers hang: the crown on the strings where they are
+        // struck at the hammers' line; at rest and checked, the shank leans
+        // so that the crown stands off their plane.
+        let hung = contact(n.strike_hung);
+        let (l0, blow) = solve(hung);
+        let (r, phi) = (l0.hypot(U_CROWN), U_CROWN.atan2(l0));
+        let at = |y: f64| ((y - p0) / r).clamp(-1.0, 1.0).asin() - phi;
         let soft = if c.model.half_blow > 0.0 { 0.5 * c.obs.map_or(0.0, |o| o.soft as f64) } else { 0.0 };
         let w = 0.0085 + 0.003 * size;
-        let hung = sy(n.strike_hung);
         let mut h = Hammer {
             h: U_CROWN,
             d: 0.017 + 0.012 * size,
             w: w.min(c.pitch(m) - 0.0035),
             felt: 0.006 + 0.014 * size,
             wood: 0.0052 + 0.0012 * size,
-            rest: at(hung - U_BLOW * (1.0 - soft)),
-            blow: at(hung),
-            checked: at(hung - U_CHECKED),
+            rest: at(hung.0 - U_BLOW * (1.0 - soft)),
+            blow,
+            checked: at(hung.0 - U_CHECKED),
             side: 0.0,
-            along: 0.0,
+            along: l0 - U_SHANK_L,
         };
         // A hammer the technician moved: its head slid along its shank (and
-        // across, where the string slants) so that its crown, on the
-        // strings, lies as far from where the hung one meets them as the
-        // engine's strike point lies from the hammers' line (lower, further
-        // from the agraffe). The butt, the rest rail and the rest of the
-        // action stay as hung.
+        // across, where the string slants) until its crown meets the drawn
+        // string where the engine strikes it (lower, further from the
+        // agraffe). The butt, the rest rail and the rest of the action stay
+        // as hung.
         let (dx, dy) = moved(c, m);
         if dx != 0.0 || dy != 0.0 {
-            let lean = h.blow + phi;
-            let (cy, cz) = (r * lean.sin() + sy(n.strike_pos) - hung, r * lean.cos() - dx);
-            let reach = cy.hypot(cz);
-            let l = (reach * reach - U_CROWN * U_CROWN).max(0.0).sqrt();
+            let (l, blow) = solve(contact(n.strike_pos));
             h.along = l - U_SHANK_L;
-            h.blow = cy.atan2(cz) - U_CROWN.atan2(l);
+            h.blow = blow;
             h.side = -dy;
         }
         h
@@ -1795,6 +1811,20 @@ mod tests {
                 };
                 for (got, want, what) in [(crown.0, want.0, "along"), (crown.1, want.1, "up"), (crown.2, want.2, "across")] {
                     assert!((got - want).abs() < 1e-9, "key {m} ({vertical}): the crown moved {got} {what}, the strike point {want}");
+                }
+            }
+            // Every upright crown, moved or not, lands on its strings where
+            // they are struck, turned as drawn.
+            if vertical {
+                let u = Upright::new(1.0);
+                for m in 21..=108u8 {
+                    let n = model.note(m);
+                    let e = ends[(m - 21) as usize];
+                    let s = drawn_share(&model, &sb, e, m, n.strike_pos);
+                    let want = (-string_z(&sb, e, m, s), 1.0 - ((e.0).0 + s * ((e.1).0 - (e.0).0) - hx));
+                    let h = u.hammer(&c, m);
+                    let got = rot((u.pivot.0 + U_CROWN, u.pivot.1 + U_SHANK_L + h.along), u.pivot, -h.blow);
+                    assert!((got.0 - want.0).abs() < 1e-9 && (got.1 - want.1).abs() < 1e-9, "upright key {m}'s crown at {got:?}, struck at {want:?}");
                 }
             }
             // The bass's strings slant: its hammer goes across as well.
