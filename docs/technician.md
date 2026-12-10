@@ -1,6 +1,6 @@
 # The technician's hand, key by key
 
-Status as of 2026-11-29: in the engine and in presets; values all at 0 (no key is touched yet).
+Status as of 2026-12-10: in the engine and in presets. The Concert grand's `strike` table is set from C6 to C8 by the strike point's pass (`even`, heard and kept); `voicing`, `unison` and `blow` are all at 0.
 
 ## Why
 
@@ -55,7 +55,9 @@ So, as on a real piano: voicing sets the note's brightness and hardly its fundam
 
 **What the pass can read** (2026-12-10, Concert grand). The comb, read on the model's own renders against the strike points it has, finds its key departures within 0.57 mm rms in C3–B3 (the model's spread there 0.96): the one octave used. C2–B2 misses the threshold by little (0.64 against 1.24), A0–B1 reads nothing beyond the spread (1.35 against 1.34), and from C4 the reading fails (1.8 to 2.9 mm, the spread 0.2–0.4): too few notches under 12 kHz against the board's own ripple. On the real pianos, C2–B3 read apart on each layer agree within 0.4–0.9 mm, and their keys depart from their trend by 1.0–1.7 mm rms, the scale RT-425 gives the D's bass. Against the model's law their lines lie 0.5 to 2.5 mm nearer the agraffe per octave (not consistently from one set to the next): nothing yet that asks the law to move.
 
-In the treble the pass halves the cost of the balance of partials 2 and 3 (Splendid 593 → 344, the commercial D 497 → 325, `even` 476 → 245). The places found for the two references agree moderately (correlation 0.5 over C6–C8). From C6 to B6 a third of the keys end at ±2 mm: there the model's unevenness is more than a hammer's place can mend, and what is left belongs to another cause (the board's modes at each bridge point, docs/compare_search.md), which the strike point must not be pushed to hide. Not yet heard.
+In the treble the pass halves the cost of the balance of partials 2 and 3 (Splendid 593 → 344, the commercial D 497 → 325, `even` 476 → 245). The places found for the two references agree moderately (correlation 0.5 over C6–C8). From C6 to B6 a third of the keys end at ±2 mm: there the model's unevenness is more than a hammer's place can mend, and what is left belongs to another cause (the board's modes at each bridge point, docs/compare_search.md), which the strike point must not be pushed to hide.
+
+**Heard** on 2026-12-10, four presets side by side at the keyboard: the law, `even`, and the places matched to the commercial D and to Splendid. `even` was preferred and is in the Concert grand's preset: 21 keys from C6 to C8, between −2 and +2 mm (C#6–D#6 at +2, F#6–G6 at −2, the last octave within ±1 mm). Matching a recorded piano copies its quirks too; evening the model's own treble is what a technician does.
 
 ## Fitting them
 

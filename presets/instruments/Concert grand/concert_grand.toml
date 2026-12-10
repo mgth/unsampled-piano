@@ -463,3 +463,19 @@ speed_high = [2.5, 1.5, 1.0, -0.4]
 # C5's share 0.3 until the comparison tool's search (docs/compare_search.md).
 # C5's share 0.4 until the comparison tool's search on the treble (2026-11-24, docs/compare_search.md).
 speed_halo = [1.0, 0.25, 0.5, 0.3]
+
+[technician]
+# Strike points set by unsampled-piano-compare --strike none --strike-target even (layers mf, ff, smoothness 0.5): the comb's
+# reading where it is trusted, trial places judged on the partials' balance in the treble. Fitted on measures,
+# not measured on a piano: judge them by ear (docs/technician.md, "The strike point").
+# Played at the keyboard on 2026-12-10: preferred over the law and over the places matched
+# to Splendid or to the commercial D. C#6-D#6 and F#6-G6 sit at the 2 mm bound: there the
+# model's unevenness is more than a hammer's place mends.
+voicing = []
+unison = []
+strike = [
+    [84, -1.0], [85, 2.0], [86, 2.0], [87, 2.0], [88, 1.5], [89, -1.0], [90, -2.0], [91, -2.0],
+    [93, -1.0], [94, -1.0], [95, 1.0], [96, -1.0], [97, -1.0], [99, -1.0], [100, 1.0], [101, -0.5],
+    [102, 1.0], [103, 0.5], [104, 0.5], [106, 1.0], [108, 1.0],
+]
+blow = []
