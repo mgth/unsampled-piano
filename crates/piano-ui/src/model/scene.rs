@@ -3468,6 +3468,75 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_plates_rim_runs_beside_c8_clear_of_its_pins() {
+        // In front of the bar, on the default grand and the Concert grand
+        // (whose C8 stands 9 mm from the treble wall): the plate's rim
+        // between C8's pins and the treble wall, and nothing of the plate
+        // over the bushings of the top section's tuning pins nor over
+        // their strings among the pins.
+        let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
+        for (i, m) in [PianoModel::default(), piano_host::load_preset(&preset).unwrap()].into_iter().enumerate() {
+            let s = build(&m, None, &Options { lid: false, case: false, mics: false, ..options() });
+            let sb = m.soundboard.clone().unwrap().resolved();
+            let hx = hammer_x(&m, &sb);
+            let ends: Vec<_> = (21..=108u8).map(|k| string_ends(&m, &sb, hx, k)).collect();
+            let pins = tuning_pins(&m, &sb, &ends);
+            // Plate x along, y across (world x is −y, world y is x).
+            let iron = rgba(IRON, 1.0);
+            let tops: Vec<[(f32, f32); 3]> = s
+                .tris
+                .chunks(3)
+                .filter(|t| t.iter().all(|v| v.color == iron) && t.iter().any(|v| v.pos[2] as f64 > PIN_BLOCK_TOP + 0.002))
+                .map(|t| [0, 1, 2].map(|k| (t[k].pos[1], -t[k].pos[0])))
+                .collect();
+            let covers = |q: (f64, f64)| {
+                let q = (q.0 as f32, q.1 as f32);
+                tops.iter().any(|t| {
+                    let d = (t[1].0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (t[1].1 - t[0].1);
+                    if d.abs() < 1e-10 {
+                        return false;
+                    }
+                    let b1 = ((q.0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (q.1 - t[0].1)) / d;
+                    let b2 = ((t[1].0 - t[0].0) * (q.1 - t[0].1) - (q.0 - t[0].0) * (t[1].1 - t[0].1)) / d;
+                    b1 >= 0.0 && b2 >= 0.0 && b1 + b2 <= 1.0
+                })
+            };
+            // The pins' row nearest the bar (whose front edge reaches it on
+            // the default grand).
+            let c8 = ends[87].0;
+            let bar_front = pins.iter().filter(|p| p.at.1 < c8.1 + 0.05).map(|p| p.at.0 - PIN_BUSH_R).fold(f64::MIN, f64::max);
+            // (The top section's pins, beside the rim.)
+            for (j, p) in pins.iter().enumerate().filter(|(_, p)| p.at.1 < c8.1 + 0.05) {
+                // (Its bushing's front half and sides: the rim runs beside
+                // it; behind it, the default grand's bar reaches over the
+                // first row's, which is not the rim's doing.)
+                for k in 0..=8 {
+                    let a = std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * k as f64 / 8.0;
+                    let r = PIN_BUSH_R - 0.0003;
+                    let q = (p.at.0 + r * a.cos(), p.at.1 + r * a.sin());
+                    assert!(!covers(q), "piano {i}: the plate over pin {j}'s bushing at {q:?}");
+                }
+                // Its string from the pin's side towards its hole, among
+                // the pins.
+                for k in 0..=20 {
+                    let f = k as f64 / 20.0;
+                    let q = (p.at.0 + (p.hole.0 - p.at.0) * f, p.at.1 - PIN_R + (p.hole.1 - p.at.1 + PIN_R) * f);
+                    assert!(q.0 > bar_front || !covers(q), "piano {i}: the plate over string {j} at {q:?}");
+                }
+            }
+            // The rim: iron over the pin block between C8's pins and the
+            // treble wall, from near the bar to near the plate's front.
+            let c8_pins = &pins[pins.len() - m.note(108).strings as usize..];
+            let inner = c8_pins.iter().map(|p| p.at.1 - PIN_BUSH_R).fold(f64::MAX, f64::min);
+            let front = pins.iter().map(|p| p.at.0).fold(f64::MAX, f64::min);
+            let rim = |x: f64| (0..200).any(|k| covers((x, inner - 0.0005 * k as f64)));
+            for x in [front, c8_pins[0].at.0, c8_pins[c8_pins.len() - 1].at.0] {
+                assert!(rim(x), "piano {i}: no rim beside C8's pins at x = {x:.3}");
+            }
+        }
+    }
+
     /// The default grand on a built board (the D's structure).
     fn built() -> PianoModel {
         let mut m = PianoModel::default();
