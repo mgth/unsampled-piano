@@ -1290,6 +1290,22 @@ pub(super) fn damper_at(model: &PianoModel, ends: StringEnds, m: u8) -> (f64, f6
     damper_point(ends, drawn_share(model, &sb, ends, m, model.damper.place_of(m, n.strike_pos, n.length)))
 }
 
+/// Key `m`'s damper head on a grand with its strings' `ends`: where it
+/// rests (plate x, y), its half-width across its strings and half-length
+/// along them, and its top lifted (the pedal down); `None` without a
+/// damper.
+pub(super) fn damper_extent(model: &PianoModel, sb: &SoundboardParams, ends: StringEnds, m: u8) -> Option<((f64, f64), f64, f64, f64)> {
+    if m > model.damper.highest_note {
+        return None;
+    }
+    let n = model.note(m);
+    let r = (n.mu / (STEEL_DENSITY * std::f64::consts::PI)).sqrt();
+    let (_, half) = felt_section(n.strings, unison_gap(model, m), r, m >= FLAT_DAMPERS_FROM);
+    let z = string_z(sb, ends, m, drawn_share(model, sb, ends, m, model.damper.place_of(m, n.strike_pos, n.length)));
+    let top = z + DAMPER_LIFT + DAMPER_FELT_TOP + DAMPER_CLOTH + DAMPER_CROWN;
+    Some((damper_at(model, ends, m), half, model.damper.pad(m) / 2.0, top))
+}
+
 /// A grand's key `m`'s damper wire along (world y): under its head.
 fn damper_wire(c: &Ctx, m: u8) -> f64 {
     let x = damper_at(c.model, c.ends[(m - 21) as usize], m).0;

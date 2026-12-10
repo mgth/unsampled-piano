@@ -3414,6 +3414,54 @@ mod tests {
         assert!((front as f64) > hammer_x(&m, &sb) + 0.01, "heads from {front}");
     }
 
+    #[test]
+    fn the_struts_clear_the_dampers_lifted() {
+        // Every damper up: no part of the plate over the strings comes
+        // down into a damper's head, on the default grand, on a built
+        // board and on the Concert grand (whose struts run beside the bass
+        // dampers, at the bar's height over the bass strings).
+        let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
+        for (i, m) in [PianoModel::default(), built(), piano_host::load_preset(&preset).unwrap()].into_iter().enumerate() {
+            let mut obs = Observation::default();
+            for k in obs.keys.iter_mut() {
+                k.damper = 0.0;
+            }
+            let levels = [0.0f32; 128];
+            let live = Live { obs: &obs, keys: &levels, board: None, time: 0.0 };
+            let s = build(&m, Some(&live), &Options { lid: false, case: false, mics: false, ..options() });
+            let heads = [rgba(DAMPER_FELT, 1.0), rgba(DAMPER_WOOD, 1.0)];
+            let iron = rgba(IRON, 1.0);
+            let head: Vec<[f32; 3]> = s.tris.iter().filter(|v| heads.contains(&v.color)).map(|v| v.pos).collect();
+            // The plate's pieces over the strings (not the plate under
+            // the hitch pins, nor the agraffes).
+            let plate: Vec<[[f32; 3]; 3]> = s.tris.chunks(3).filter(|t| t.iter().all(|v| v.color == iron && v.pos[2] > 0.04)).map(|t| [t[0].pos, t[1].pos, t[2].pos]).collect();
+            let mut worst = (0.0f32, [0.0f32; 3]);
+            for p in &head {
+                for t in &plate {
+                    let (lo, hi) = t.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), v| ([lo[0].min(v[0]), lo[1].min(v[1])], [hi[0].max(v[0]), hi[1].max(v[1])]));
+                    if p[0] < lo[0] || p[0] > hi[0] || p[1] < lo[1] || p[1] > hi[1] {
+                        continue;
+                    }
+                    let d = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+                    if d.abs() < 1e-12 {
+                        continue;
+                    }
+                    let b1 = ((p[0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (p[1] - t[0][1])) / d;
+                    let b2 = ((t[1][0] - t[0][0]) * (p[1] - t[0][1]) - (p[0] - t[0][0]) * (t[1][1] - t[0][1])) / d;
+                    if b1 < 0.0 || b2 < 0.0 || b1 + b2 > 1.0 {
+                        continue;
+                    }
+                    // The plate's surface there, under the head's point.
+                    let z = t[0][2] + b1 * (t[1][2] - t[0][2]) + b2 * (t[2][2] - t[0][2]);
+                    if z < p[2] && p[2] - z < 0.04 && p[2] - z > worst.0 {
+                        worst = (p[2] - z, *p);
+                    }
+                }
+            }
+            assert!(worst.0 == 0.0, "piano {i}: a damper's head {:.1} mm into the plate at {:?}", worst.0 * 1e3, worst.1);
+        }
+    }
+
     /// The default grand on a built board (the D's structure).
     fn built() -> PianoModel {
         let mut m = PianoModel::default();

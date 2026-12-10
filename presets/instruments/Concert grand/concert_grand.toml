@@ -259,8 +259,10 @@ bass_bridge_bow = 0.034
 main_string_slant = 0.0
 # The strings in five sections, as the D's: 20, 15, 18, 18 and 17 keys, some 14 mm
 # apart where the frame's bars pass (each section's lowest key and the gap below it;
-# docs/string_sections.md). The hammers and the dampers follow.
-string_sections = [[41.0, 0.014], [56.0, 0.014], [74.0, 0.014], [92.0, 0.014]]
+# docs/string_sections.md). The hammers and the dampers follow. The bass's break
+# 44 mm: its dampers 3 cm apart as on photographs from above, the frame's stem
+# between them (drawing only: the bridges are measured).
+string_sections = [[41.0, 0.044], [56.0, 0.014], [74.0, 0.014], [92.0, 0.014]]
 # The bridges through RT-425's own points, key by key (21 of its 84, the others within
 # 1 cm, its rounding): between the five points above the keys stood at equal steps, up
 # to 10 cm from their measured places in the tenor (A2-E3), and 5 to 6 cm in the bass
