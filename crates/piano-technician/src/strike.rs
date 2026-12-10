@@ -1,0 +1,313 @@
+//! The strike point in the treble, from C6 (docs/technician.md, "The strike
+//! point"), where it changes the contact itself and the answer is neither
+//! linear nor the same at every velocity: trial places on every key at once
+//! (the keys do not hear each other's hammers), the balance of partials 2
+//! and 3 against the fundamental at the attack judged by each key's
+//! departure from its trend, one place chosen per key along the keyboard
+//! with a price on the step from one key to the next, and a key keeps its
+//! place only if a render with every key placed bears it out.
+//!
+//! The compare tool's `--strike` runs it after reading the comb lower down
+//! (`even` or matched to a recorded piano); the player's button runs
+//! [`even_treble`].
+
+use crate::jobs::{render_partials, Cancelled, Progress};
+use crate::keyboard::{chain_choice, trend, SPAN};
+use crate::partials::{balance, Partials};
+use crate::render::{bench_model, HIGH, LOW, QUALITY};
+use piano_core::params::{KeyTable, PianoModel};
+use piano_core::Quality;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+/// The treble, where hammers are placed by ear one by one.
+pub const TREBLE_FROM: u8 = 84;
+/// Trial places (mm from the law); the key's own value is tried too.
+pub const GRID: [f64; 8] = [-2.0, -1.5, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0];
+/// The last octave, where a hammer is moved by a millimetre or so: from
+/// C7, its trials stay within this (mm). ±2 mm at C8 would be 1/24 to
+/// 1/10 of the string.
+pub const TOP_FROM: u8 = 96;
+pub const TOP_MM: f64 = 1.0;
+/// No trial puts a hammer nearer the agraffe than this share of the
+/// length: a real grand's nearest, its C8 hammer, strikes at 1/12 to 1/17
+/// (Conklin, docs/steinway_d_gaps.md).
+pub const NEAREST: f64 = 1.0 / 17.0;
+/// A balance residual is counted in floors of this (dB), at most `CLIP`.
+pub const FLOOR_DB: f64 = 3.0;
+const CLIP: f64 = 4.0;
+/// A trial pays this per mm, and must gain this beyond: against a place
+/// that buys nothing.
+const COST_PER_MM: f64 = 0.1;
+const GAIN: f64 = 0.3;
+/// A key keeps its place only if its cost falls by more than this.
+const KEEP: f64 = 0.05;
+/// Default weight of the step from one key to the next, in the cost's
+/// units per (step / 2 mm)²: hammers are placed one by one, less tied to
+/// their neighbours than a voicing.
+pub const SMOOTH: f64 = 0.5;
+/// The layers judged when no recording says otherwise: mf and ff.
+pub const LAYERS_JUDGED: [u8; 2] = [8, 13];
+
+/// Partials per (key, layer).
+pub type Notes = BTreeMap<(u8, u8), Partials>;
+
+pub fn idx(midi: u8) -> usize {
+    (midi - LOW) as usize
+}
+
+/// The strike table's bounds (mm), those of the interface's slider.
+pub fn bounds() -> (f64, f64) {
+    let t = piano_params::KEY_TABLES.iter().find(|t| t.name == "strike").expect("the strike table");
+    (t.min, t.max)
+}
+
+/// The model's strike points: of the law alone, as hung (the law with its
+/// spread) and as played (with the technician's table), per key.
+pub struct Line {
+    pub length_mm: [f64; 88],
+    pub beta_law: [f64; 88],
+    pub hung_mm: [f64; 88],
+    pub played_mm: [f64; 88],
+}
+
+impl Line {
+    pub fn of(model: &PianoModel, quality: Quality) -> Self {
+        let played = quality.apply(model).with_macros();
+        let mut hung = played;
+        hung.technician.strike = KeyTable::FLAT;
+        let mut law = hung;
+        law.strike_ratio_spread = 0.0;
+        let mut l = Line { length_mm: [0.0; 88], beta_law: [0.0; 88], hung_mm: [0.0; 88], played_mm: [0.0; 88] };
+        for k in LOW..=HIGH {
+            let i = idx(k);
+            let (p, h, w) = (played.note(k), hung.note(k), law.note(k));
+            l.length_mm[i] = w.length * 1e3;
+            l.beta_law[i] = w.strike_pos;
+            l.hung_mm[i] = (h.strike_pos - w.strike_pos) * l.length_mm[i];
+            l.played_mm[i] = (p.strike_pos - w.strike_pos) * l.length_mm[i];
+        }
+        l
+    }
+}
+
+/// Whether a trial place `mm` is one a technician could give key `k`.
+pub fn allowed(line: &Line, k: u8, mm: f64) -> bool {
+    let i = idx(k);
+    (k < TOP_FROM || mm.abs() <= TOP_MM + 1e-9) && line.beta_law[i] + (line.hung_mm[i] + mm) / line.length_mm[i] >= NEAREST - 1e-9
+}
+
+pub fn with_strike(model: &PianoModel, x: &[f64; 88]) -> PianoModel {
+    let mut m = *model;
+    for k in LOW..=HIGH {
+        m.technician.strike.set(k, x[idx(k)]);
+    }
+    m
+}
+
+/// Renders for a pass: its quality, layers and threads, a count of its
+/// renders, and (`log`) a line on stderr for each.
+pub struct Bench<'a> {
+    pub quality: Quality,
+    pub layers: Vec<u8>,
+    pub threads: usize,
+    pub progress: &'a Progress,
+    pub renders: usize,
+    pub log: bool,
+}
+
+impl Bench<'_> {
+    pub fn render(&mut self, model: &PianoModel, keys: &[u8], what: &str) -> Result<Notes, Cancelled> {
+        let t = Instant::now();
+        let r = render_partials(model, self.quality, keys, &self.layers, self.threads, self.progress, what)?;
+        self.renders += 1;
+        if self.log {
+            eprintln!("  render {}: {what}, {} notes in {:.0} s", self.renders, r.len(), t.elapsed().as_secs_f64());
+        }
+        Ok(r)
+    }
+}
+
+/// What the treble's balance is judged against: the model's own trend
+/// (`Even`), or a recorded piano's departures from its trend (`Match`).
+pub enum Aim<'a> {
+    Even,
+    Match(&'a Notes),
+}
+
+/// One balance residual of the treble: a key, a layer, partial 2 or 3.
+struct Row {
+    layer: u8,
+    which: usize,
+    model_trend: f64,
+    offset: f64,
+}
+
+/// The treble's cost at each key, in floors squared.
+struct Treble {
+    rows: BTreeMap<u8, Vec<Row>>,
+}
+
+impl Treble {
+    fn new(aim: &Aim, model: &Notes, layers: &[u8], shared: &HashSet<(u8, u8)>) -> Self {
+        let series = |r: &Notes, l: u8, w: usize| -> BTreeMap<u8, f64> { r.iter().filter(|((_, layer), _)| *layer == l).filter_map(|(&(k, _), p)| Some((k, balance(p)[w]?))).collect() };
+        let mut rows: BTreeMap<u8, Vec<Row>> = BTreeMap::new();
+        for &l in layers {
+            for w in 0..2 {
+                let ms = series(model, l, w);
+                let mt = trend(&ms);
+                let reference = match aim {
+                    Aim::Even => None,
+                    Aim::Match(r) => {
+                        let rs = series(r, l, w);
+                        let rt = trend(&rs);
+                        Some((rs, rt))
+                    }
+                };
+                for k in TREBLE_FROM..=HIGH {
+                    if shared.contains(&(k, l)) || !ms.contains_key(&k) {
+                        continue;
+                    }
+                    let offset = match &reference {
+                        None => 0.0,
+                        Some((rs, rt)) => match (rs.get(&k), rt.get(&k)) {
+                            (Some(v), Some(t)) => v - t,
+                            _ => continue,
+                        },
+                    };
+                    rows.entry(k).or_default().push(Row { layer: l, which: w, model_trend: mt[&k], offset });
+                }
+            }
+        }
+        rows.retain(|_, r| r.len() >= 2);
+        Self { rows }
+    }
+
+    fn cost(&self, k: u8, r: &Notes) -> f64 {
+        self.rows.get(&k).map_or(0.0, |rows| {
+            rows.iter()
+                .map(|row| r.get(&(k, row.layer)).and_then(|p| balance(p)[row.which]).map_or(CLIP, |v| ((v - row.model_trend - row.offset) / FLOOR_DB).clamp(-CLIP, CLIP)).powi(2))
+                .sum()
+        })
+    }
+
+    fn keys(&self) -> Vec<u8> {
+        self.rows.keys().copied().collect()
+    }
+}
+
+/// One treble key's outcome.
+pub struct KeyPlaced {
+    pub midi: u8,
+    /// Its place (mm from the hung law).
+    pub mm: f64,
+    pub cost_before: f64,
+    pub cost_after: f64,
+    /// Each place tried: (mm, cost).
+    pub trials: Vec<(f64, f64)>,
+}
+
+/// The treble placed: the whole strike table, and each key judged.
+pub struct Placed {
+    pub x: [f64; 88],
+    pub keys: Vec<KeyPlaced>,
+    pub moved: usize,
+    pub cost_before: f64,
+    pub cost_after: f64,
+}
+
+/// Places the treble's hammers of `model` (as the bench hears it), from
+/// the strike table `x` and the renders `base` of the model with it (the
+/// treble and the [`SPAN`] keys below, for the trends). `shared`: (key,
+/// layer) left out, where a recording repeats another layer.
+pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, shared: &HashSet<(u8, u8)>, x: [f64; 88], smooth: f64) -> Result<Placed, Cancelled> {
+    let line = Line::of(model, bench.quality);
+    let judge = Treble::new(&aim, base, &bench.layers, shared);
+    let tk = judge.keys();
+    let mut placed = Placed { x, keys: Vec::new(), moved: 0, cost_before: 0.0, cost_after: 0.0 };
+    if tk.is_empty() {
+        return Ok(placed);
+    }
+    let mut x = x;
+    let mut trials: Vec<(f64, Notes)> = Vec::new();
+    for g in GRID {
+        let mut xg = x;
+        for &k in tk.iter().filter(|&&k| allowed(&line, k, g)) {
+            xg[idx(k)] = g;
+        }
+        trials.push((g, bench.render(&with_strike(model, &xg), &tk, &format!("treble at {g:+} mm"))?));
+    }
+    let (lo, hi) = bounds();
+    let chain: Vec<(usize, Vec<(f64, f64)>)> = tk
+        .iter()
+        .map(|&k| {
+            let i = idx(k);
+            let mut c = vec![(x[i], judge.cost(k, base) + COST_PER_MM * x[i].abs())];
+            c.extend(trials.iter().filter(|(g, _)| *g != x[i] && allowed(&line, k, *g)).map(|(g, r)| (*g, judge.cost(k, r) + COST_PER_MM * g.abs() + GAIN)));
+            (i, c)
+        })
+        .collect();
+    let pick = chain_choice(&chain, smooth, 0.5 * (hi - lo));
+    let mut cand = x;
+    for (c, &j) in chain.iter().zip(&pick) {
+        cand[c.0] = c.1[j].0;
+    }
+    let mut final_r = None;
+    if cand != x {
+        let r = bench.render(&with_strike(model, &cand), &tk, "treble, candidate")?;
+        let mut kept = cand;
+        for &k in &tk {
+            let i = idx(k);
+            if cand[i] != x[i] && judge.cost(k, &r) >= judge.cost(k, base) - KEEP {
+                kept[i] = x[i];
+            }
+        }
+        final_r = Some(if kept == cand { r } else { bench.render(&with_strike(model, &kept), &tk, "treble, kept")? });
+        x = kept;
+    }
+    let fin = final_r.as_ref().unwrap_or(base);
+    for &k in &tk {
+        let i = idx(k);
+        let (b, a) = (judge.cost(k, base), judge.cost(k, fin));
+        placed.cost_before += b;
+        placed.cost_after += a;
+        if x[i] != placed.x[i] {
+            placed.moved += 1;
+        }
+        let tried = trials.iter().filter(|(g, _)| allowed(&line, k, *g)).map(|(g, r)| (*g, judge.cost(k, r))).collect();
+        placed.keys.push(KeyPlaced { midi: k, mm: x[i], cost_before: b, cost_after: a, trials: tried });
+    }
+    placed.x = x;
+    Ok(placed)
+}
+
+/// Notes a treble pass renders at most, `base` included.
+fn notes_expected(base_keys: usize, layers: usize) -> usize {
+    let treble = (HIGH - TREBLE_FROM + 1) as usize;
+    (base_keys + (GRID.len() + 2) * treble) * layers
+}
+
+/// The player's pass: the treble of `model` (as edited, whatever its
+/// listening) evened on the bench, from the law: the treble's places are
+/// put back to the hung law first, so that the outcome depends on the
+/// instrument alone. Run again from its own outcome the pass is no fixed
+/// point (each key's trend moves with its neighbours: on the Concert grand
+/// a second run moved six more keys, three of them to the 2 mm bound), and
+/// pressing a button twice must not walk the treble away. The same table as
+/// `unsampled-piano-compare --strike none --strike-target even` finds on the
+/// preset with its treble at the law. The strike table below C6 is kept.
+/// On `threads` threads at the lowest priority; stops between two notes
+/// when `progress.cancel` is set.
+pub fn even_treble(model: &PianoModel, threads: usize, progress: &Progress) -> Result<Placed, String> {
+    let bench_m = bench_model(model)?;
+    let keys: Vec<u8> = (TREBLE_FROM - SPAN as u8..=HIGH).collect();
+    progress.total.store(notes_expected(keys.len(), LAYERS_JUDGED.len()), Ordering::Relaxed);
+    let mut bench = Bench { quality: QUALITY, layers: LAYERS_JUDGED.to_vec(), threads, progress, renders: 0, log: false };
+    let x: [f64; 88] = std::array::from_fn(|i| if LOW + i as u8 >= TREBLE_FROM { 0.0 } else { model.technician.strike.at(LOW + i as u8) });
+    let bench_m = with_strike(&bench_m, &x);
+    let base = bench.render(&bench_m, &keys, "the treble at the law").map_err(|e| e.to_string())?;
+    let placed = treble(&mut bench, &bench_m, &base, Aim::Even, &HashSet::new(), x, SMOOTH).map_err(|e| e.to_string())?;
+    progress.done.store(progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
+    Ok(placed)
+}

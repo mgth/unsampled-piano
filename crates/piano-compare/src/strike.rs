@@ -19,16 +19,18 @@
 //!   attack judged as the retouch judges its measures (each key's departure
 //!   from its trend), one place chosen per key along the keyboard with a
 //!   penalty on the step from one key to the next, and a key keeps its place
-//!   only if a render with every key placed bears it out.
+//!   only if a render with every key placed bears it out
+//!   ([`piano_technician::strike`], which the player's button runs too).
 
 use crate::jobs::{low_priority, Cache};
 use crate::measure::PARTIAL_FLOOR_DB;
-use crate::model::Renderer;
-use crate::retouch::{self, chain_choice, choose_layers, export, fragment, median, quantise, write_all, Outputs, Table, Target};
-use crate::score::{self, Results};
+use crate::retouch::{self, choose_layers, export, fragment, median, quantise, write_all, Outputs, Table, Target};
+use crate::score;
 use crate::sources::{note_name, Source, HIGH, LAYERS, LOW};
-use piano_core::params::{KeyTable, PianoModel};
+use piano_core::params::PianoModel;
 use piano_core::Quality;
+use piano_technician::strike::{idx, treble, with_strike, Aim, Bench, Line, Notes, FLOOR_DB, TREBLE_FROM};
+use piano_technician::Progress;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -57,32 +59,8 @@ const TRUST_KEYS: usize = 6;
 /// A reference key's reading is kept when its layers, read apart, agree
 /// within this (mm, standard deviation).
 const AGREE_MM: f64 = 1.0;
-/// The treble, where hammers are placed by ear one by one.
-const TREBLE_FROM: u8 = 84;
-/// Trial places (mm from the law); the key's own value is tried too.
-const GRID: [f64; 8] = [-2.0, -1.5, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0];
-/// The last octave, where a hammer is moved by a millimetre or so: from
-/// C7, its trials stay within this (mm). ±2 mm at C8 would be 1/24 to
-/// 1/10 of the string.
-const TOP_FROM: u8 = 96;
-const TOP_MM: f64 = 1.0;
-/// No trial puts a hammer nearer the agraffe than this share of the
-/// length: a real grand's nearest, its C8 hammer, strikes at 1/12 to 1/17
-/// (Conklin, docs/steinway_d_gaps.md).
-const NEAREST: f64 = 1.0 / 17.0;
-/// A balance residual is counted in floors of this (dB), at most `CLIP`.
-const FLOOR_DB: f64 = 3.0;
-const CLIP: f64 = 4.0;
-/// A trial pays this per mm, and must gain this beyond: against a place
-/// that buys nothing.
-const COST_PER_MM: f64 = 0.1;
-const GAIN: f64 = 0.3;
-/// A key keeps its place only if its cost falls by more than this.
-const KEEP: f64 = 0.05;
-/// Default weight of the step from one key to the next (`--strike-smooth`),
-/// in the cost's units per (step / 2 mm)²: hammers are placed one by one,
-/// less tied to their neighbours than a voicing.
-pub const SMOOTH: f64 = 0.5;
+/// Default weight of the step from one key to the next (`--strike-smooth`).
+pub use piano_technician::strike::SMOOTH;
 
 pub struct Options {
     /// Key of the reference set; `none` with `even`.
@@ -93,10 +71,6 @@ pub struct Options {
     pub smooth: f64,
     pub out: PathBuf,
     pub threads: usize,
-}
-
-fn idx(midi: u8) -> usize {
-    (midi - LOW) as usize
 }
 
 /// Partial levels kept for the comb: (rank, dB), those above the reading's floor.
@@ -154,127 +128,6 @@ fn rms(v: &[f64]) -> f64 {
     if v.is_empty() { f64::NAN } else { (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt() }
 }
 
-/// Partials 2 and 3 against the first at the attack (dB), of one note.
-fn balance(a: &crate::measure::Analysis) -> [Option<f64>; 2] {
-    let p = |k: usize| a.partials.get(k).copied().flatten().map(|v| v as f64);
-    let p1 = p(0);
-    [1, 2].map(|k| Some(p(k)? - p1?))
-}
-
-/// The model's strike points: of the law alone, as hung (the law with its
-/// spread) and as played (with the technician's table), per key.
-struct Line {
-    length_mm: [f64; 88],
-    beta_law: [f64; 88],
-    hung_mm: [f64; 88],
-    played_mm: [f64; 88],
-}
-
-impl Line {
-    fn of(model: &PianoModel, quality: Quality) -> Self {
-        let played = quality.apply(model).with_macros();
-        let mut hung = played;
-        hung.technician.strike = KeyTable::FLAT;
-        let mut law = hung;
-        law.strike_ratio_spread = 0.0;
-        let mut l = Line { length_mm: [0.0; 88], beta_law: [0.0; 88], hung_mm: [0.0; 88], played_mm: [0.0; 88] };
-        for k in LOW..=HIGH {
-            let i = idx(k);
-            let (p, h, w) = (played.note(k), hung.note(k), law.note(k));
-            l.length_mm[i] = w.length * 1e3;
-            l.beta_law[i] = w.strike_pos;
-            l.hung_mm[i] = (h.strike_pos - w.strike_pos) * l.length_mm[i];
-            l.played_mm[i] = (p.strike_pos - w.strike_pos) * l.length_mm[i];
-        }
-        l
-    }
-}
-
-struct Bench {
-    quality: Quality,
-    layers: Vec<u8>,
-    threads: usize,
-    renders: usize,
-}
-
-impl Bench {
-    fn render(&mut self, model: &PianoModel, keys: &[u8], what: &str) -> Results {
-        let t = Instant::now();
-        let r = Renderer::from_model(model, self.quality);
-        let res = score::render_notes(&r, keys, &self.layers, &[], self.threads);
-        self.renders += 1;
-        eprintln!("  render {}: {what}, {} notes in {:.0} s", self.renders, res.len(), t.elapsed().as_secs_f64());
-        res
-    }
-}
-
-/// Whether a trial place `mm` is one a technician could give key `k`.
-fn allowed(line: &Line, k: u8, mm: f64) -> bool {
-    let i = idx(k);
-    (k < TOP_FROM || mm.abs() <= TOP_MM + 1e-9) && line.beta_law[i] + (line.hung_mm[i] + mm) / line.length_mm[i] >= NEAREST - 1e-9
-}
-
-fn with_strike(model: &PianoModel, x: &[f64; 88]) -> PianoModel {
-    let mut m = *model;
-    for k in LOW..=HIGH {
-        m.technician.strike.set(k, x[idx(k)]);
-    }
-    m
-}
-
-/// One balance residual of the treble: a key, a layer, partial 2 or 3.
-struct Row {
-    layer: u8,
-    which: usize,
-    model_trend: f64,
-    offset: f64,
-}
-
-/// The treble's cost at each key, in floors squared.
-struct Treble {
-    rows: BTreeMap<u8, Vec<Row>>,
-}
-
-impl Treble {
-    fn new(target: Target, model: &Results, reference: &Results, layers: &[u8], shared: &retouch::Keys) -> Self {
-        let series = |r: &Results, l: u8, w: usize| -> BTreeMap<u8, f64> { r.iter().filter(|((_, layer), _)| *layer == l).filter_map(|(&(k, _), a)| Some((k, balance(a)[w]?))).collect() };
-        let mut rows: BTreeMap<u8, Vec<Row>> = BTreeMap::new();
-        for &l in layers {
-            for w in 0..2 {
-                let (ms, rs) = (series(model, l, w), series(reference, l, w));
-                let (mt, rt) = (retouch::trend(&ms), retouch::trend(&rs));
-                for k in TREBLE_FROM..=HIGH {
-                    if shared.contains(&(k, l)) || !ms.contains_key(&k) {
-                        continue;
-                    }
-                    let offset = match target {
-                        Target::Even => 0.0,
-                        Target::Match => match (rs.get(&k), rt.get(&k)) {
-                            (Some(v), Some(t)) => v - t,
-                            _ => continue,
-                        },
-                    };
-                    rows.entry(k).or_default().push(Row { layer: l, which: w, model_trend: mt[&k], offset });
-                }
-            }
-        }
-        rows.retain(|_, r| r.len() >= 2);
-        Self { rows }
-    }
-
-    fn cost(&self, k: u8, r: &Results) -> f64 {
-        self.rows.get(&k).map_or(0.0, |rows| {
-            rows.iter()
-                .map(|row| r.get(&(k, row.layer)).and_then(|a| balance(a)[row.which]).map_or(CLIP, |v| ((v - row.model_trend - row.offset) / FLOOR_DB).clamp(-CLIP, CLIP)).powi(2))
-                .sum()
-        })
-    }
-
-    fn keys(&self) -> Vec<u8> {
-        self.rows.keys().copied().collect()
-    }
-}
-
 pub fn run(
     mut sources: Vec<Source>,
     root: &Path,
@@ -316,12 +169,17 @@ pub fn run(
     let line = Line::of(model, quality);
     let x_in: [f64; 88] = std::array::from_fn(|i| model.technician.strike.at(LOW + i as u8));
     let mut x = x_in;
-    let mut bench = Bench { quality, layers: layers.clone(), threads: opts.threads, renders: 0 };
+    // Rendered as the player's button renders it (the bench's listening,
+    // touch and flat desk whatever the preset says).
+    let heard = piano_technician::render::bench_model(model)?;
+    let progress = Progress::default();
+    let mut bench = Bench { quality, layers: layers.clone(), threads: opts.threads, progress: &progress, renders: 0, log: true };
+    let recorded: Notes = recorded.iter().map(|(k, a)| (*k, a.partials.clone())).collect();
     eprintln!("strike: {} ({}), layers {}", opts.reference, opts.target.name(), lnames.join(", "));
     let all: Vec<u8> = (LOW..=HIGH).collect();
-    let base = bench.render(model, &all, "the model as it is, every key");
-    let notes_of = |r: &Results, k: u8| -> Vec<Vec<Option<f32>>> { layers.iter().filter(|&&l| !shared.contains(&(k, l))).filter_map(|&l| r.get(&(k, l)).map(|a| a.partials.clone())).collect() };
-    let read = |r: &Results, k: u8| -> Option<(f64, bool)> {
+    let base = bench.render(&heard, &all, "the model as it is, every key")?;
+    let notes_of = |r: &Notes, k: u8| -> Vec<Vec<Option<f32>>> { layers.iter().filter(|&&l| !shared.contains(&(k, l))).filter_map(|&l| r.get(&(k, l)).cloned()).collect() };
+    let read = |r: &Notes, k: u8| -> Option<(f64, bool)> {
         let n = notes_of(r, k);
         let refs: Vec<&[Option<f32>]> = n.iter().map(|v| v.as_slice()).collect();
         comb(&refs, line.beta_law[idx(k)], line.length_mm[idx(k)])
@@ -391,7 +249,7 @@ pub fn run(
     // The comb read again on the model with the keys set: does it now follow?
     let mut closure = serde_json::Value::Null;
     if !set_comb.is_empty() {
-        let after = bench.render(&with_strike(model, &x), &comb_keys, "the comb's keys set");
+        let after = bench.render(&with_strike(&heard, &x), &comb_keys, "the comb's keys set")?;
         let after_read: BTreeMap<u8, f64> = comb_keys.iter().filter_map(|&k| read(&after, k).filter(|r| !r.1).map(|r| (k, r.0))).collect();
         let ad = departures(&after_read);
         let refd = departures(&ref_read);
@@ -402,61 +260,25 @@ pub fn run(
     }
 
     // The treble: trial places on every key, chosen along the keyboard.
-    let treble = Treble::new(opts.target, &base, &recorded, &layers, &shared);
-    let tk = treble.keys();
-    let mut treble_json = Vec::new();
-    let (mut before_t, mut after_t, mut moved) = (0.0, 0.0, 0);
-    if !tk.is_empty() {
-        let mut trials: Vec<(f64, Results)> = Vec::new();
-        for g in GRID {
-            let mut xg = x;
-            for &k in tk.iter().filter(|&&k| allowed(&line, k, g)) {
-                xg[idx(k)] = g;
-            }
-            trials.push((g, bench.render(&with_strike(model, &xg), &tk, &format!("treble at {g:+} mm"))));
-        }
-        let (lo, hi) = Table::Strike.bounds(TREBLE_FROM);
-        let chain: Vec<(usize, Vec<(f64, f64)>)> = tk
-            .iter()
-            .map(|&k| {
-                let i = idx(k);
-                let mut c = vec![(x[i], treble.cost(k, &base) + COST_PER_MM * x[i].abs())];
-                c.extend(trials.iter().filter(|(g, _)| *g != x[i] && allowed(&line, k, *g)).map(|(g, r)| (*g, treble.cost(k, r) + COST_PER_MM * g.abs() + GAIN)));
-                (i, c)
-            })
-            .collect();
-        let pick = chain_choice(&chain, opts.smooth, 0.5 * (hi - lo));
-        let mut cand = x;
-        for (c, &j) in chain.iter().zip(&pick) {
-            cand[c.0] = c.1[j].0;
-        }
-        let mut final_r = None;
-        if cand != x {
-            let r = bench.render(&with_strike(model, &cand), &tk, "treble, candidate");
-            let mut kept = cand;
-            for &k in &tk {
-                let i = idx(k);
-                if cand[i] != x[i] && treble.cost(k, &r) >= treble.cost(k, &base) - KEEP {
-                    kept[i] = x[i];
-                }
-            }
-            final_r = Some(if kept == cand { r } else { bench.render(&with_strike(model, &kept), &tk, "treble, kept") });
-            x = kept;
-        }
-        let fin = final_r.as_ref().unwrap_or(&base);
-        for &k in &tk {
-            let i = idx(k);
-            let (b, a) = (treble.cost(k, &base), treble.cost(k, fin));
-            before_t += b;
-            after_t += a;
-            if x[i] != x_in[i] {
-                moved += 1;
-            }
-            let tried: Vec<serde_json::Value> = trials.iter().filter(|(g, _)| allowed(&line, k, *g)).map(|(g, r)| json!({ "mm": g, "cost": treble.cost(k, r) })).collect();
-            treble_json.push(json!({ "key": note_name(k), "midi": k, "mm": x[i], "cost_before": b, "cost_after": a, "trials": tried }));
-        }
-        eprintln!("strike: treble, {} keys judged, {moved} moved; cost {before_t:.0} -> {after_t:.0}", tk.len());
+    let aim = match opts.target {
+        Target::Even => Aim::Even,
+        Target::Match => Aim::Match(&recorded),
+    };
+    let placed = treble(&mut bench, &heard, &base, aim, &shared, x, opts.smooth)?;
+    x = placed.x;
+    let (before_t, after_t, moved) = (placed.cost_before, placed.cost_after, placed.moved);
+    let treble_json: Vec<serde_json::Value> = placed
+        .keys
+        .iter()
+        .map(|p| {
+            let tried: Vec<serde_json::Value> = p.trials.iter().map(|(g, c)| json!({ "mm": g, "cost": c })).collect();
+            json!({ "key": note_name(p.midi), "midi": p.midi, "mm": p.mm, "cost_before": p.cost_before, "cost_after": p.cost_after, "trials": tried })
+        })
+        .collect();
+    if !placed.keys.is_empty() {
+        eprintln!("strike: treble, {} keys judged, {moved} moved; cost {before_t:.0} -> {after_t:.0}", placed.keys.len());
     }
+    let tk = &placed.keys;
 
     // The files.
     let fitted = with_strike(model, &x);

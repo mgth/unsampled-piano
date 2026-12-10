@@ -15,6 +15,7 @@ piano-analysis = { path = "crates/piano-analysis" }
 piano-eval = { path = "crates/piano-eval" }
 piano-host = { path = "crates/piano-host" }
 piano-params = { path = "crates/piano-params" }
+piano-technician = { path = "crates/piano-technician" }
 piano-control = { path = "crates/piano-control" }
 piano-ui = { path = "crates/piano-ui" }
 piano-mcp = { path = "crates/piano-mcp" }

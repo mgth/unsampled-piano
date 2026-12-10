@@ -27,11 +27,24 @@ pub struct TechView {
     pub about: Option<usize>,
     /// Drawn this frame: a key the Play button holds is let go otherwise.
     drawn: bool,
+    /// Shows the passes that render offline (the player, not a plugin).
+    pub passes: bool,
+    #[cfg(feature = "passes")]
+    even: crate::even::EvenPass,
 }
 
 impl Default for TechView {
     fn default() -> Self {
-        Self { follow: true, down: [false; 128], playing: None, about: None, drawn: false }
+        Self {
+            follow: true,
+            down: [false; 128],
+            playing: None,
+            about: None,
+            drawn: false,
+            passes: false,
+            #[cfg(feature = "passes")]
+            even: Default::default(),
+        }
     }
 }
 
@@ -172,6 +185,10 @@ impl TechView {
                     self.about = Some(i);
                 }
             });
+            #[cfg(feature = "passes")]
+            if self.passes && t.name == "strike" {
+                self.even.show(ui, control, model, t);
+            }
             ui.add_space(10.0);
         }
     }

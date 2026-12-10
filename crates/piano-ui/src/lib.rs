@@ -11,6 +11,8 @@ pub mod shot;
 mod simple;
 mod sketches;
 mod technician;
+#[cfg(feature = "passes")]
+mod even;
 mod widgets;
 mod wheel;
 
@@ -225,6 +227,14 @@ impl PianoUi {
     #[cfg(feature = "gpu")]
     pub fn enable_gpu(&mut self) {
         self.model.enable_gpu();
+    }
+
+    /// Shows the Technician page's passes that render the instrument
+    /// offline for minutes (Even the treble): the standalone player, where
+    /// the processors are the player's own, not a plugin in a host.
+    #[cfg(feature = "passes")]
+    pub fn enable_passes(&mut self) {
+        self.tech.passes = true;
     }
 
     /// Adds the host's page, listed after the others.

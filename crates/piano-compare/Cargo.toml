@@ -16,6 +16,7 @@ piano-core = { workspace = true, features = ["serde"] }
 piano-params.workspace = true
 piano-host.workspace = true
 piano-analysis.workspace = true
+piano-technician.workspace = true
 eframe.workspace = true
 egui.workspace = true
 cpal = { workspace = true, features = ["pipewire", "jack"] }

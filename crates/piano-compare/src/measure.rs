@@ -3,19 +3,14 @@
 //! average the channels' powers, as the bench does (docs/bench.md).
 
 use piano_analysis::{decay, inharm, spectrum::Spectrum};
+use piano_technician::partials;
 use serde::{Deserialize, Serialize};
 
 /// Bump when a measure changes: cached analyses of another version are
 /// measured again.
 pub const VERSION: u32 = 9;
 
-/// Partials kept for the note's partial profile.
-pub const PARTIALS: usize = 32;
-/// Partials below this level (dB re the note's strongest) read at it: a
-/// partial lost in the noise must not pull a mean by tens of dB.
-pub const PARTIAL_FLOOR_DB: f32 = -80.0;
-/// Above this the recordings hold mostly noise (the bench's exclusion).
-const FMAX: f64 = 12_000.0;
+pub use piano_technician::partials::{f_et, FMAX, PARTIALS, PARTIAL_FLOOR_DB};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Id {
@@ -204,10 +199,6 @@ impl Analysis {
     }
 }
 
-pub fn f_et(midi: u8) -> f64 {
-    440.0 * 2f64.powf((midi as f64 - 69.0) / 12.0)
-}
-
 /// Measures of one note. `channels` all have the same length. `held`:
 /// seconds after the onset at which the key was released, if within the
 /// measures (the decays are fitted before it).
@@ -307,43 +298,32 @@ pub fn analyse(channels: &[Vec<f32>], sr: f64, midi: u8, held: Option<f64>) -> A
     }
 
     // Partials, tilt and the level between them.
-    if on + at(0.32) <= chs[0].len() {
-        let s = Spectrum::channel_power(&chs, sr, on + at(0.02), at(0.3), 4);
-        let mut lv: Vec<Option<f64>> = vec![None; PARTIALS];
-        for (k, l) in lv.iter_mut().enumerate().map(|(i, l)| (i + 1, l)) {
-            let f = fk(k);
-            if f > fmax {
+    // (piano_technician::partials, which the strike point's pass reads too)
+    if let Some((s, lv)) = partials::attack_levels(&chs, sr, on, f1, fk, fmax)
+        && let Some(rel) = partials::relative(&lv)
+    {
+        a.partials = rel;
+        let pts: Vec<(f64, f64)> = (1..=16)
+            .filter(|&k| fk(k) < 8000.0)
+            .filter_map(|k| a.partials[k - 1].map(|l| ((k as f64).log2(), l as f64)))
+            .collect();
+        if pts.len() >= 3 {
+            set(Id::Tilt, decay::line_fit(&pts).map(|f| f.slope_db_s));
+        }
+        let mut gaps = Vec::new();
+        for k in 1..PARTIALS {
+            let (fa, fb) = (fk(k), fk(k + 1));
+            if fb > 5000.0 {
                 break;
             }
-            let half = 0.25 * f1;
-            *l = s.peak_in(f - half, f + half).map(|p| p.1);
+            if let (Some(la), Some(lb)) = (lv[k - 1], lv[k]) {
+                let sp = fb - fa;
+                let mid = s.median_in(fa + 0.25 * sp, fb - 0.25 * sp);
+                gaps.push(mid - 0.5 * (la + lb));
+            }
         }
-        if let Some(top) = lv.iter().flatten().copied().reduce(f64::max) {
-            for (out, l) in a.partials.iter_mut().zip(&lv) {
-                *out = l.map(|l| ((l - top) as f32).max(PARTIAL_FLOOR_DB));
-            }
-            let pts: Vec<(f64, f64)> = (1..=16)
-                .filter(|&k| fk(k) < 8000.0)
-                .filter_map(|k| a.partials[k - 1].map(|l| ((k as f64).log2(), l as f64)))
-                .collect();
-            if pts.len() >= 3 {
-                set(Id::Tilt, decay::line_fit(&pts).map(|f| f.slope_db_s));
-            }
-            let mut gaps = Vec::new();
-            for k in 1..PARTIALS {
-                let (fa, fb) = (fk(k), fk(k + 1));
-                if fb > 5000.0 {
-                    break;
-                }
-                if let (Some(la), Some(lb)) = (lv[k - 1], lv[k]) {
-                    let sp = fb - fa;
-                    let mid = s.median_in(fa + 0.25 * sp, fb - 0.25 * sp);
-                    gaps.push(mid - 0.5 * (la + lb));
-                }
-            }
-            if !gaps.is_empty() {
-                set(Id::Between, Some(gaps.iter().sum::<f64>() / gaps.len() as f64));
-            }
+        if !gaps.is_empty() {
+            set(Id::Between, Some(gaps.iter().sum::<f64>() / gaps.len() as f64));
         }
     }
 
@@ -926,5 +906,20 @@ mod tests {
         assert!((tilt + 6.0).abs() < 1.0, "tilt {tilt}");
         assert!(a.get(Id::Ripple).unwrap() < 0.5);
         assert_eq!(a.partials[0], Some(0.0));
+    }
+
+    /// The strike point's pass in the player measures the partials alone
+    /// (piano_technician::partials::measure): it must read what the whole
+    /// analysis reads, to the bit.
+    #[test]
+    fn the_partials_alone_read_as_the_analysis_reads_them() {
+        let sr = 48_000.0;
+        for (midi, f0, b) in [(45u8, 110.0, 2e-4), (88, 1318.5, 8e-4), (100, 2637.0, 2e-3)] {
+            let x = note(f0, b, 4.0, sr);
+            let chans = vec![x.clone(), x];
+            let a = analyse(&chans, sr, midi, None);
+            assert!(a.partials.iter().any(Option::is_some));
+            assert_eq!(a.partials, piano_technician::partials::measure(&chans, sr, midi), "key {midi}");
+        }
     }
 }
