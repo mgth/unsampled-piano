@@ -172,6 +172,52 @@ fn side(pairs: &Pairs, reference: bool, keys: &[u8]) -> BTreeMap<u8, f64> {
     keys.iter().filter_map(|k| pairs.get(k).map(|p| (*k, if reference { p.2 } else { p.1 }))).collect()
 }
 
+/// The octave of a key, as the comb's checks count them (A0–B1 as one).
+fn octave(k: u8) -> u8 {
+    (k / 12).max(2)
+}
+
+/// The keys judged that the departures the fit uses bear out: each key's
+/// model reading (`read`, on its own layers) less its trend over the keys
+/// judged, against the same of the model's known strike points (`truth`),
+/// octave by octave. An octave that fails is dropped and the rest checked
+/// again; the records of each octave checked.
+fn as_fitted_check(read: &BTreeMap<u8, f64>, truth: &BTreeMap<u8, f64>, mut joint: Vec<u8>) -> (Vec<u8>, Vec<serde_json::Value>) {
+    let mut out = Vec::new();
+    loop {
+        joint = with_neighbours(joint);
+        let md = departures(&only(read, &joint));
+        let td = departures(&only(truth, &joint));
+        let mut failed = Vec::new();
+        let mut checked = Vec::new();
+        for o in joint.iter().map(|&k| octave(k)).collect::<std::collections::BTreeSet<_>>() {
+            let ks: Vec<u8> = joint.iter().copied().filter(|&k| octave(k) == o).collect();
+            let err: Vec<f64> = ks.iter().map(|k| md[k] - td[k]).collect();
+            let spread: Vec<f64> = ks.iter().map(|k| td[k]).collect();
+            let ok = err.len() >= TRUST_KEYS && rms(&err) <= TRUST_MM && rms(&err) < TRUST_SHARE * rms(&spread);
+            eprintln!(
+                "strike: comb {}–{} as fitted (each key on its layers): {} keys, error {:.2} mm rms against a spread of {:.2}: {}",
+                note_name(ks[0]),
+                note_name(*ks.last().unwrap()),
+                err.len(),
+                rms(&err),
+                rms(&spread),
+                if ok { "trusted" } else { "not used" }
+            );
+            checked.push(json!({ "from": note_name(ks[0]), "to": note_name(*ks.last().unwrap()), "keys": err.len(), "error_mm_rms": rms(&err), "model_spread_mm_rms": rms(&spread), "trusted": ok }));
+            if !ok {
+                failed.push(o);
+            }
+        }
+        if failed.is_empty() {
+            out.extend(checked);
+            return (joint, out);
+        }
+        out.extend(checked.into_iter().filter(|c| c["trusted"] == false));
+        joint.retain(|&k| !failed.contains(&octave(k)));
+    }
+}
+
 /// `keys` without those that have no other of them within a trend's reach
 /// (whose trend would be themselves), until each has one.
 fn with_neighbours(mut keys: Vec<u8>) -> Vec<u8> {
@@ -421,10 +467,12 @@ pub fn run(
 
     // The comb: read on the model where its strike points are known.
     let comb_keys: Vec<u8> = (LOW..=COMB_LAST).collect();
+    // (A reading with no other within its trend's reach would be its own
+    // trend, a departure of zero proving nothing: left out of every check.)
     let model_read: BTreeMap<u8, f64> = comb_keys.iter().filter_map(|&k| read(&base, k).filter(|r| !r.1).map(|r| (k, r.0))).collect();
+    let model_read = only(&model_read, &with_neighbours(model_read.keys().copied().collect()));
     let model_dep = departures(&model_read);
     let true_dep = departures(&model_read.keys().map(|&k| (k, line.played_mm[idx(k)])).collect());
-    let octave = |k: u8| (k / 12).max(2);
     let mut octaves = Vec::new();
     for o in octave(LOW)..=octave(COMB_LAST) {
         let ks: Vec<u8> = comb_keys.iter().copied().filter(|&k| octave(k) == o).collect();
@@ -445,6 +493,7 @@ pub fn run(
     // and the reference's on them.
     let mut pairs: Pairs = BTreeMap::new();
     let mut combinations = Vec::new();
+    let mut as_fitted: Vec<serde_json::Value> = Vec::new();
     let mut register = Vec::new();
     if reference.is_some() {
         for &k in &comb_keys {
@@ -491,7 +540,10 @@ pub fn run(
         let mut on_layers: BTreeMap<Vec<u8>, BTreeMap<u8, f64>> = BTreeMap::new();
         let mut trusted_on: BTreeMap<(u8, Vec<u8>), bool> = BTreeMap::new();
         for (ls, o) in pairs.iter().map(|(k, p)| (p.0.clone(), octave(*k))).collect::<std::collections::BTreeSet<_>>() {
-            let mr = on_layers.entry(ls.clone()).or_insert_with(|| comb_keys.iter().filter_map(|&k| Some((k, read_on(&base, k, &ls)?))).collect());
+            let mr = on_layers.entry(ls.clone()).or_insert_with(|| {
+                let mr: BTreeMap<u8, f64> = comb_keys.iter().filter_map(|&k| Some((k, read_on(&base, k, &ls)?))).collect();
+                only(&mr, &with_neighbours(mr.keys().copied().collect()))
+            });
             let md = departures(mr);
             let td = departures(&mr.keys().map(|&k| (k, line.played_mm[idx(k)])).collect());
             let ks: Vec<u8> = md.keys().copied().filter(|&k| octave(k) == o).collect();
@@ -519,7 +571,13 @@ pub fn run(
         // alone would be its own trend). Both trends are taken on these keys
         // alone, so that a key missing on one side moves neither's.
         joint = pairs.iter().filter(|(k, p)| trusted_on.get(&(octave(**k), p.0.clone())) == Some(&true)).map(|(k, _)| *k).collect();
-        joint = with_neighbours(joint);
+        // Then the departures the fit will use, each key on its own layers and
+        // its trend over the keys judged, checked against the model's known
+        // strike points octave by octave: layer choices that differ along a
+        // trend may bring back a bias each combination cancels on its own.
+        // An octave that fails is dropped, and the rest checked again.
+        let truth: BTreeMap<u8, f64> = pairs.keys().map(|&k| (k, line.played_mm[idx(k)])).collect();
+        (joint, as_fitted) = as_fitted_check(&side(&pairs, false, &pairs.keys().copied().collect::<Vec<_>>()), &truth, joint);
         if opts.target == Target::Match {
             // Each judged key moved by what its comb, read the same way on
             // the model as it plays (its table included) and on the
@@ -685,7 +743,7 @@ pub fn run(
     let values: Vec<serde_json::Value> = (LOW..=HIGH).filter(|&k| x[idx(k)] != 0.0).map(|k| json!([k, x[idx(k)]])).collect();
     let report = json!({
         "reference": opts.reference, "target": opts.target.name(), "layers": lnames, "smoothness": opts.smooth,
-        "comb": { "octaves": octaves, "layer_combinations": combinations, "reference_keys": ref_keys, "register": register, "keys_judged": joint.len(), "keys_set": set_comb.len(), "closure": closure,
+        "comb": { "octaves": octaves, "layer_combinations": combinations, "as_fitted": as_fitted, "reference_keys": ref_keys, "register": register, "keys_judged": joint.len(), "keys_set": set_comb.len(), "closure": closure,
                   "note": "mm from the model's law, on the model's string lengths" },
         "treble": { "keys_judged": tk.len(), "keys_moved": moved, "cost_before": before_t, "cost_after": after_t, "keys": treble_json },
         "strike_mm": values, "renders": bench.renders, "seconds": start.elapsed().as_secs_f64(),
@@ -718,6 +776,21 @@ pub fn run(
                 c["to"].as_str().unwrap_or("?"),
                 names.join("+"),
                 c["keys_read"],
+                c["error_mm_rms"].as_f64().unwrap_or(f64::NAN),
+                c["model_spread_mm_rms"].as_f64().unwrap_or(f64::NAN),
+                if c["trusted"] == true { "yes" } else { "no" }
+            );
+        }
+    }
+    if !as_fitted.is_empty() {
+        let _ = writeln!(md, "\nAnd the departures the fit uses (each key on its own layers, its trend over the keys judged), against the model's known strike points; an octave that fails is dropped:\n\n| keys | keys | error (mm rms) | the model's spread (mm rms) | used |\n|---|---|---|---|---|");
+        for c in &as_fitted {
+            let _ = writeln!(
+                md,
+                "| {}–{} | {} | {:.2} | {:.2} | {} |",
+                c["from"].as_str().unwrap_or("?"),
+                c["to"].as_str().unwrap_or("?"),
+                c["keys"],
                 c["error_mm_rms"].as_f64().unwrap_or(f64::NAN),
                 c["model_spread_mm_rms"].as_f64().unwrap_or(f64::NAN),
                 if c["trusted"] == true { "yes" } else { "no" }
@@ -871,6 +944,25 @@ mod tests {
         assert_eq!(with_neighbours(vec![84, 96]), Vec::<u8>::new());
         assert_eq!(with_neighbours(vec![48, 52, 60, 70, 74]), vec![48, 52, 70, 74]);
         assert_eq!(with_neighbours(vec![50]), Vec::<u8>::new());
+    }
+
+    /// Layer choices that differ along a trend bring back a bias each
+    /// combination cancels on its own: the departures the fit uses are
+    /// checked as they are, and an octave they fail is not judged.
+    #[test]
+    fn the_comb_is_checked_as_fitted() {
+        let keys: Vec<u8> = (48..60).collect();
+        // Hammers hung ±1 mm about their line; read exactly, all is trusted.
+        let truth: BTreeMap<u8, f64> = keys.iter().map(|&k| (k, if k % 2 == 0 { 1.0 } else { -1.0 })).collect();
+        let (kept, rec) = as_fitted_check(&truth, &truth, keys.clone());
+        assert_eq!(kept, keys);
+        assert!(rec.iter().all(|r| r["trusted"] == true));
+        // Every other key read on mf+ff, the rest on mf alone: a bias of
+        // 1.5 mm on the pooled ones that each combination alone cancels.
+        let read: BTreeMap<u8, f64> = truth.iter().map(|(&k, &v)| (k, v + if k % 2 == 0 { 1.5 } else { 0.0 })).collect();
+        let (kept, rec) = as_fitted_check(&read, &truth, keys);
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(rec.iter().any(|r| r["trusted"] == false));
     }
 
     /// A layer asked twice counts once, with a reference or without.
