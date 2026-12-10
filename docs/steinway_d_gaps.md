@@ -237,7 +237,7 @@ The comb 20·log10(|sin(πkr)| + ε) fitted on the bridge's partials 1–48 (fir
 - **Above D3 the real bridge shows no comb** (ε 0.5, r anywhere, the comb taking less than 1 dB off the spectrum's roughness). Its notches are filled from F2 up (ε 0.12–0.5); the model's are deep down to F#2.
 - **The model's gap was one partial, not a comb.** At 0.12 exactly, 25 × 0.12 = 3: the 25th partial has a node on the strike point at every key. From G3 to A3 it lies under 6 kHz, where the built board's modes (`exact_below`) fill it to −20 to −25 dB about the note's median partial; from A#3 to D#4 it lies above, and it fell to −56 to −82 dB, against −17 to −45 on the real grand. A wider contact does not fill it (`contact_width_scale` ×2, ×3): a symmetric patch keeps the node. Nor is it the contact's length (0.43 to 0.53 periods, nothing proper to those keys).
 
-`strike_ratio_spread` (new, 0 by default and in any preset saved before): each key's strike point moves by a fixed offset of its own, of zero mean and the given rms over the keyboard, the same at every build. In the Concert grand: `strike_ratio` 0.1215, the real grand's mean, and a spread of 0.0007, its scatter.
+`strike_ratio_spread` (new, 0 by default and in any preset saved before): each key's strike point moves by a fixed offset of its own, of zero mean and the given rms over the keyboard, the same at every build. In the Concert grand: `strike_ratio` 0.1215 (the real grand's mean is 0.1214), and a spread of 0.0007, its scatter.
 
 | | Bench of the real grands | Distance to the commercial D | 25th partial of A#3–D#4 at the bridge (dB re the median partial) |
 |---|---|---|---|
@@ -275,7 +275,7 @@ As expected nothing moves where the strings are single or tuned within 0.1 cent 
 | the strike point measured, one per key | 1.82 | 8.00 | 16.9 dB |
 | and the strings of a unison apart | 1.80 | 8.00 | 11.5 dB |
 
-The bench's rise with the spread per key was the isolated nodes: struck apart, its 8–11 kHz step comes below main's. Left against main: the bass's 8th partial in the sustain (−11.0 → −14.9 dB, the real grands −4.3), the strike point's mean of 0.1215 nearer that partial's notch. Heard the same day (`out/ab_unison/`: the preset before against this one, the commercial D beside, F3–A#3, D3–C#4 and two bass keys): kept.
+The bench's rise with the spread per key was the isolated nodes: struck apart, its 8–11 kHz step comes below main's. Left against main: the bass's 8th partial in the sustain (−11.0 → −14.9 dB, the real grands −4.3), the preset's strike point of 0.1215 (the real grand's mean 0.1214) nearer that partial's notch. Heard the same day (`out/ab_unison/`: the preset before against this one, the commercial D beside, F3–A#3, D3–C#4 and two bass keys): kept.
 
 ## The top's growth with the blow (2026-11-16, later)
 

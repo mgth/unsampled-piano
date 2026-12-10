@@ -103,7 +103,7 @@ The bass bridge is where the model already puts it (its A0 end at 0.867, 0.753; 
 | `soundboard.string_sections` | none | F2, G♯3, D5 and G♯6 start a section, 14 mm below each | five sections of 20, 15, 18, 18 and 17 keys, the gaps read off a photograph (docs/string_sections.md); neutral for the sound |
 | `soundboard.rib_spacing` | 0 (off) | 0 (off) | the fitted plate's stiffness lines, 0.11 until 2026-11-02; the ribs are now in `soundboard.structure` |
 | `rim.thickness` | 0.075 | 0.083 | Steinway |
-| `strike_ratio` | 0.12 | 0.1215 | C♯5; 0.1215 is the real grand's mean at its bridge from A0 to C#3 (docs/steinway_d_gaps.md, "The strike point key by key"), with a spread of 0.0007 (`strike_ratio_spread`) |
+| `strike_ratio` | 0.12 | 0.1215 | C♯5; the real grand's bridge reads 0.1214 on average from A0 to C#3 (docs/steinway_d_gaps.md, "The strike point key by key"), the preset 0.1215, with a spread of 0.0007 (`strike_ratio_spread`) |
 | `strike_ratio_top` | 0.05 | 0.0625 | the law at C8 0.1215 − 0.0625 = 0.059, 1/17, the near end of a real grand's 1/12 to 1/17 (as played, with the hung spread and the `[technician]` table, 1/12.5; with 0.1215 the range allows 0.0382 to 0.0626) (Conklin; the D's own line is not known); RT-425's 0.12 up to B7 is a rule, and cost the top octave its fundamentals (docs/steinway_d_gaps.md; 0 until 2026-11-14, 0.05 until 2026-11-24, 0.08 until 2026-12-10, docs/compare_search.md) |
 | `hammer_mass_slope` | 0 | 0.00078, with `hammer_mass_scale` 1.053 | RT-425 against Stulov, 1.02 at C1 to 1.07 at C7 |
 | `p_bass`, `hardness_slope_bass` | 0, 0.02 | −1.0, 0.0378 | the bass's mf attack at 4–8 kHz against eight real grands (docs/felt_law.md, 2026-11-15) |
