@@ -380,8 +380,10 @@ const HELP: &[(&str, &str, &str)] = &[
         "How much nearer the end of the string the hammers strike at the very top of the keyboard.",
         "Share of the length taken off `strike_ratio` at C8, linearly from C6. A real grand's \
          C8 hammer is set between 1/12 and 1/17 of the speaking length for the fullest tone \
-         (Conklin): with `strike_ratio` 0.1215, 0.037 to 0.063. Beyond that the felt, some 4 mm \
-         wide at the top, comes to the capo bar.",
+         (Conklin): `strike_ratio` less 1/12 to `strike_ratio` less 1/17, with 0.1215 from \
+         0.0382 to 0.0626. The hammers' spread and the technician's table move the C8 actually \
+         played from that law, and it too must stay within the range (the parameter search \
+         checks both). Beyond that the felt, some 4 mm wide at the top, comes to the capo bar.",
     ),
     (
         "hammer_mass_slope",

@@ -69,8 +69,24 @@ pub fn measure(channels: &[Vec<f32>], sr: f64, midi: u8) -> Partials {
 }
 
 /// Partials 2 and 3 against the first (dB), of one note.
+/// A partial at the analysis's floor is not read: its true level lies
+/// anywhere below, and two of them would read as an exact tie.
 pub fn balance(p: &[Option<f32>]) -> [Option<f64>; 2] {
-    let at = |k: usize| p.get(k).copied().flatten().map(|v| v as f64);
+    let at = |k: usize| p.get(k).copied().flatten().filter(|&v| v > PARTIAL_FLOOR_DB).map(|v| v as f64);
     let p1 = at(0);
     [1, 2].map(|k| Some(at(k)? - p1?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A partial at the analysis's floor gives no balance: two of them would
+    /// read as an exact tie whatever their true levels.
+    #[test]
+    fn a_floored_partial_gives_no_balance() {
+        let floor = PARTIAL_FLOOR_DB;
+        assert_eq!(balance(&[Some(0.0), Some(-20.0), Some(floor)]), [Some(-20.0), None]);
+        assert_eq!(balance(&[Some(0.0), Some(floor), Some(-30.0)]), [None, Some(-30.0)]);
+    }
 }
