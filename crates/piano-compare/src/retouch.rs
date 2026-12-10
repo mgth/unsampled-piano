@@ -174,7 +174,7 @@ impl Target {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Target::Match => "match",
             Target::Even => "even",
@@ -211,7 +211,7 @@ fn midi(i: usize) -> u8 {
     LOW + i as u8
 }
 
-fn quantise(v: f64) -> f64 {
+pub(crate) fn quantise(v: f64) -> f64 {
     (v / QUANTUM).round() * QUANTUM
 }
 
@@ -235,7 +235,7 @@ fn unscaled(m: usize, v: f64) -> f64 {
     if d.log { 10f64.powf(v * d.floor) } else { v * d.floor }
 }
 
-fn median(mut v: Vec<f64>) -> Option<f64> {
+pub(crate) fn median(mut v: Vec<f64>) -> Option<f64> {
     if v.is_empty() {
         return None;
     }
@@ -757,7 +757,7 @@ fn rms(v: &[f64]) -> f64 {
 }
 
 /// (key, layer) pairs.
-type Keys = HashSet<(u8, u8)>;
+pub(crate) type Keys = HashSet<(u8, u8)>;
 
 /// The reference's layers to fit: those asked (or mf and ff), that it
 /// recorded; its recordings at them, all of them (each layer's trend is read
@@ -766,7 +766,7 @@ type Keys = HashSet<(u8, u8)>;
 /// Splendid's pp and mf are the same files), which give no row in the cost:
 /// a note counts once. A layer left with no row of its own is not fitted
 /// (nor rendered).
-fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, Results, Keys), String> {
+pub(crate) fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, Results, Keys), String> {
     let lname = |l: u8| LAYERS.iter().find(|x| x.0 == l).map_or("?", |x| x.1);
     let Some(r) = reference else {
         return Ok((if asked.is_empty() { vec![8, 13] } else { asked.to_vec() }, Results::new(), HashSet::new()));
@@ -1029,11 +1029,11 @@ pub fn with_section(text: &str, section: &str) -> String {
 }
 
 /// The files of a run, in its output folder.
-struct Outputs {
-    fragment: PathBuf,
-    preset: PathBuf,
-    report_json: PathBuf,
-    report_md: PathBuf,
+pub(crate) struct Outputs {
+    pub fragment: PathBuf,
+    pub preset: PathBuf,
+    pub report_json: PathBuf,
+    pub report_md: PathBuf,
     isolation: PathBuf,
 }
 
@@ -1045,7 +1045,7 @@ pub const RETOUCHED: &str = "retouched.toml";
 impl Outputs {
     /// Creates the folder; refuses one where a file would overwrite the
     /// input preset.
-    fn new(out: &Path, input: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn new(out: &Path, input: Option<&Path>, option: &str) -> Result<Self, String> {
         std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
         let dir = out.canonicalize().map_err(|e| format!("{}: {e}", out.display()))?;
         let o = Self {
@@ -1059,7 +1059,7 @@ impl Outputs {
             let p = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
             for f in [&o.fragment, &o.preset, &o.report_json, &o.report_md, &o.isolation] {
                 if *f == p || f.canonicalize().is_ok_and(|g| g == p) || same_file(f, &p) {
-                    return Err(format!("--retouch-out: {} would overwrite the input preset; choose another folder", f.display()));
+                    return Err(format!("{option}: {} would overwrite the input preset; choose another folder", f.display()));
                 }
             }
         }
@@ -1086,7 +1086,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// over it: an existing file is never truncated in place, so a file another
 /// path links to (the input preset through a hard link) keeps its text. All
 /// are written before any is renamed; on a failure the temporaries go.
-fn write_all(files: &[(&Path, &[u8])]) -> Result<(), String> {
+pub(crate) fn write_all(files: &[(&Path, &[u8])]) -> Result<(), String> {
     let tmp = |p: &Path| {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("out");
         p.with_file_name(format!(".{name}.{}.part", std::process::id()))
@@ -1113,7 +1113,7 @@ fn write_all(files: &[(&Path, &[u8])]) -> Result<(), String> {
 
 /// The paths where two models differ, as their presets would write them
 /// (at most `max`).
-fn differences(a: &PianoModel, b: &PianoModel, max: usize) -> Vec<String> {
+pub(crate) fn differences(a: &PianoModel, b: &PianoModel, max: usize) -> Vec<String> {
     fn walk(a: &toml::Value, b: &toml::Value, path: &str, out: &mut Vec<String>) {
         match (a, b) {
             (toml::Value::Table(x), toml::Value::Table(y)) => {
@@ -1146,7 +1146,7 @@ fn differences(a: &PianoModel, b: &PianoModel, max: usize) -> Vec<String> {
 /// checked: read back as a preset and `replay`ed (the bench's listening laid
 /// over it), it must be `expected`, the model the search ended on, in every
 /// parameter.
-fn export(text: &str, section: &str, replay: impl Fn(PianoModel) -> Result<PianoModel, String>, expected: &PianoModel) -> Result<String, String> {
+pub(crate) fn export(text: &str, section: &str, replay: impl Fn(PianoModel) -> Result<PianoModel, String>, expected: &PianoModel) -> Result<String, String> {
     let full = with_section(text, section);
     let back: PianoModel = toml::from_str(&full).map_err(|e| format!("the retouched preset does not load: {e}"))?;
     let back = replay(back)?;
@@ -1228,7 +1228,7 @@ pub fn run(
     low_priority(true);
     // Before any render: where the files go, and the input's text, read once
     // (the default instrument written whole, as a preset of it would be).
-    let files = Outputs::new(&opts.out, preset)?;
+    let files = Outputs::new(&opts.out, preset, "--retouch-out")?;
     let text = match preset {
         Some(p) => std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?,
         None => piano_host::preset_toml(&PianoModel::default()),
@@ -1829,13 +1829,13 @@ mod tests {
         let d = scratch("paths");
         let input = d.join(FRAGMENT);
         std::fs::write(&input, "[tuning]\na4 = 442.0\n").unwrap();
-        assert!(Outputs::new(&d, Some(&input)).is_err());
+        assert!(Outputs::new(&d, Some(&input), "--retouch-out").is_err());
         let input2 = d.join(RETOUCHED);
         std::fs::write(&input2, "").unwrap();
-        assert!(Outputs::new(&d.join("."), Some(&input2)).is_err());
+        assert!(Outputs::new(&d.join("."), Some(&input2), "--retouch-out").is_err());
         // Elsewhere, any name: two files that never share one.
         let out = d.join("out");
-        let o = Outputs::new(&out, Some(&input)).unwrap();
+        let o = Outputs::new(&out, Some(&input), "--retouch-out").unwrap();
         assert_ne!(o.fragment, o.preset);
         assert_eq!(std::fs::read_to_string(&input).unwrap(), "[tuning]\na4 = 442.0\n");
         std::fs::remove_dir_all(&d).unwrap();
@@ -1852,7 +1852,7 @@ mod tests {
         let out = d.join("out");
         std::fs::create_dir_all(&out).unwrap();
         std::fs::hard_link(&input, out.join(FRAGMENT)).unwrap();
-        let err = Outputs::new(&out, Some(&input)).err().expect("refused");
+        let err = Outputs::new(&out, Some(&input), "--retouch-out").err().expect("refused");
         assert!(err.contains("overwrite the input"), "{err}");
         assert_eq!(std::fs::read_to_string(&input).unwrap(), "[tuning]\na4 = 442.0\n");
         // Writing over a file that a third path links to: replaced as a
