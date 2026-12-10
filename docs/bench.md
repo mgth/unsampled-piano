@@ -381,10 +381,41 @@ On the notes a Disklavier plays back (BiVib, Liang's isolated notes) the model f
 | Liang, recording / model | −6.4 / −4.6 | +6.3 / +2.8 | +11.2 / +2.4 |
 | MAESTRO, recording / model | −7.7 / −5.1 | +5.5 / +3.7 | +9.5 / +5.6 |
 
-The velocity an instrument records under the fingers is a measurement, on another scale than the one it plays back. A single law cannot follow both. The default now follows the fingers (a keyboard played live, recorded performances); the played-back scale is `presets/touch/disklavier_playback.toml`, which the bench, `tools/velocity_bench.py` and `tools/pedal_bench.py` apply, their references being notes a Disklavier played back.
+The reading taken on 2026-10-24 was that the velocity an instrument records under the fingers is on another scale than the one it plays back, and a law fitted on the performances became the default: `archive/presets/touch/recorded_performances.toml`, 0.205–5.6 m/s, curve 0.78 (`tools/velocity_fit_pieces.py`, velocity 60 kept at 1.29 m/s; 2.0 dB rms against the performances, 2.2 with the played-back law). It was chosen after an A/B on MAESTRO.
 
-`presets/touch/recorded_performances.toml` is that law, the default since 2026-10-24 (chosen after a second A/B on MAESTRO and Liang's pieces; within Schubert's performance, middle notes at velocity 30–45 sit 1.2 dB lower, loud treble notes 0.4 dB higher). `tools/velocity_fit_pieces.py` fits it on the performances, keeping velocity 60 at the default law's speed (1.29 m/s, the mf timbre unchanged): 0.205–5.6 m/s, curve 0.78. The level against the performances is 2.0 dB rms, 2.2 with the default law. It is applied over an instrument as a listening preset is (`unsampled-piano-render --listening presets/touch/recorded_performances.toml`), and was chosen after an A/B on MAESTRO.
+### Back to the played-back scale (2026-12-10)
 
+That reading does not hold. A Disklavier records and plays back on one scale: the velocity is its hammer sensor's reading, and playback drives the hammer to it. Liang's pieces are played back, not played: their two takes (`_no-pedal`, `_sustain-pedal`) have the same notes, velocities and onsets to the millisecond. They are as steep as MAESTRO's live performances (middle 3.0 against 2.9 dB per 10 velocity steps). The steeper slope belongs to notes measured within a piece, not to the fingers. Heard live, the 5.6 m/s law gave a hard touch on MAESTRO's files.
+
+`tools/piece_bench.py` on Liang's four pieces without pedal (Concert grand, close microphones, studio; Chopin's model take kept only 9 attacks, misaligned by 58 ms, so the measure rests on Beethoven, Brahms and Ravel, ≈ 3 300 notes on both sides), partial-1 level at the onset, dB per 10 velocity steps:
+
+| | bass | middle | treble |
+|---|---|---|---|
+| recording | 2.0 | 3.0 | 3.9 |
+| played-back law, 0.26–4.4 m/s | 1.6 | 1.9 | 2.7 |
+| performances law, 0.205–5.6 m/s | 1.9 | 2.25 | 3.2 |
+| 0.205–4.5 m/s | 1.8 | 2.1 | 3.1 |
+
+The gap is in the loud chord notes of the middle. Recording minus model, played-back law, re each piece's notes at velocity 50–70 (dB):
+
+| middle | 40–49 | 50–70 | 71–80 | 81–90 | 91–108 |
+|---|---|---|---|---|---|
+| lone notes | −1.3 | −0.2 | +1.7 | +3.3 | — |
+| chord notes | −0.8 | +1.4 | +2.0 | +7.3 | +8.6 |
+
+The 5.6 m/s law takes the chord gap at 81–90 from +7.3 to +6.4 dB and speeds up every lone note, which were within 1–3 dB. It is not a saturation of the model: on isolated notes partial 1 rises steadily to 5.6 m/s (C4 +12.7 dB from velocity 60 to 127), and the limiter did not act (peaks under −1 dBFS). Why loud chords gain more on the real piano is not known.
+
+Brightness, share of 2–4 kHz at the onset of lone notes at f (velocity 81–127, dB):
+
+| | bass | middle | treble |
+|---|---|---|---|
+| recording | −20.2 | −14.2 | −18.1 |
+| played-back law | −17.1 | −18.1 | −21.2 |
+| performances law | −16.6 | −17.6 | −20.3 |
+
+In the middle and the treble the model brightens less with velocity than the recording whatever the law (centroid +4.2 to +5.0 % per 10 steps in the middle against +6.9). In the bass it is too bright at every velocity, and brightens too fast (centroid +11.8 % per 10 steps on the played-back law, +13.2 on the performances law, +9.5 recorded); the faster law makes it worse. Above velocity ~105 nothing is measured: Liang's pieces stop at 108, and 0.6 % of MAESTRO's notes reach 105.
+
+The default is again the played-back law (`VelocityLaw::PLAYBACK`): it is measured on isolated notes, on the scale both the Disklavier's files and its playback use. The loud chords of the middle and the bass's brightness are separate gaps, which the faster law hid in part on the level and worsened on the timbre. `archive/presets/touch/recorded_performances.toml` stays as an overlay.
 
 ## Channel-power protocol details
 

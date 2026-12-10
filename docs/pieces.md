@@ -58,6 +58,8 @@ Partial-1 level at the onset, dB per 10 velocity steps, model heard with close m
 
 MAESTRO: 30 performances drawn from ten years of the competition (2004–2018), so several Disklaviers, halls and microphone set-ups. A Bösendorfer SE and Disklaviers, with different recording systems, agree. On these instruments a MIDI velocity step is worth 2 to 3 times as much level as on the model. The sample libraries of the note-set bench agree with the model, because their layers are mapped to velocities by their authors. A Disklavier's isolated notes, recorded at 10 velocities per key with calibrated levels (BiVib), give the whole curve: [bench.md](bench.md#velocity-curve).
 
+The gap is not the velocity law's (2026-12-10): on Liang's pieces, which a Disklavier played back, it sits in the loud chord notes of the middle (+7 dB at velocity 81–90), lone notes following within 1–3 dB. A faster hammer law, the default for a while, barely touched it: [bench.md](bench.md#back-to-the-played-back-scale-2026-12-10).
+
 ### Pedal: the sympathetic gain set to its physical value, the half pedal moved
 
 Liang's isolated notes and chords at velocity 96, model with close microphones in a studio. **Halo**: energy between the partials re the partials, 0.2–0.9 s after the onset, pedal fully down (dB). **Hold**: partials 1–4 at 1.3–1.8 s re 0.3–0.8 s (dB).
