@@ -1094,8 +1094,10 @@ const HELP: &[(&str, &str, &str)] = &[
          or so. In the middle and the bass a key's place is not voiced, it is how its hammer \
          was hung. In the treble it decides how full the note sounds. 0 is the law.",
         "The law's strike point (`strike_ratio` with its top and spread, times the speaking \
-         length) plus v mm, never nearer the agraffe than half the felt's contact width: the \
-         felt would reach past the string's end. A millimetre is about 1 % of that distance at \
+         length) plus v mm, never so near the agraffe that the felt would reach past the end \
+         of any of the key's strings (half the contact width, the unison's own strike offsets \
+         counted). Only the hammer moves: its damper and its strings stay where the hammers \
+         hang. A millimetre is about 1 % of that distance at \
          C4, 5 % at C6, 12 % at C7 and a third of it at C8. ±2 mm is a technician's range, \
          an estimate from practice, not a measured spread; a real grand's hammers read \
          0.5–2 mm about their line in the bass (`strike_ratio_spread`). In the middle it acts \

@@ -23,8 +23,9 @@ use std::time::Instant;
 
 /// The treble, where hammers are placed by ear one by one.
 pub const TREBLE_FROM: u8 = 84;
-/// Trial places (mm from the law); the key's own value is tried too.
-pub const GRID: [f64; 8] = [-2.0, -1.5, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0];
+/// Trial places (mm from the law), the law itself among them; the key's
+/// own value is tried too.
+pub const GRID: [f64; 9] = [-2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0];
 /// The last octave, where a hammer is moved by a millimetre or so: from
 /// C7, its trials stay within this (mm). ±2 mm at C8 would be 1/24 to
 /// 1/10 of the string.
@@ -32,8 +33,9 @@ pub const TOP_FROM: u8 = 96;
 pub const TOP_MM: f64 = 1.0;
 /// No trial puts a hammer nearer the agraffe than this share of the
 /// length: a real grand's nearest, its C8 hammer, strikes at 1/12 to 1/17
-/// (Conklin, docs/steinway_d_gaps.md).
+/// (Conklin, docs/steinway_d_gaps.md). At C8 the trials keep within both.
 pub const NEAREST: f64 = 1.0 / 17.0;
+pub const FARTHEST_C8: f64 = 1.0 / 12.0;
 /// A balance residual is counted in floors of this (dB), at most `CLIP`.
 pub const FLOOR_DB: f64 = 3.0;
 const CLIP: f64 = 4.0;
@@ -92,10 +94,15 @@ impl Line {
     }
 }
 
-/// Whether a trial place `mm` is one a technician could give key `k`.
+/// Whether a place `mm` is one a technician could give key `k`. The law
+/// itself (0) always is: the pass moves hammers, not the law.
 pub fn allowed(line: &Line, k: u8, mm: f64) -> bool {
+    if mm == 0.0 {
+        return true;
+    }
     let i = idx(k);
-    (k < TOP_FROM || mm.abs() <= TOP_MM + 1e-9) && line.beta_law[i] + (line.hung_mm[i] + mm) / line.length_mm[i] >= NEAREST - 1e-9
+    let beta = line.beta_law[i] + (line.hung_mm[i] + mm) / line.length_mm[i];
+    (k < TOP_FROM || mm.abs() <= TOP_MM + 1e-9) && beta >= NEAREST - 1e-9 && (k < HIGH || beta <= FARTHEST_C8 + 1e-9)
 }
 
 pub fn with_strike(model: &PianoModel, x: &[f64; 88]) -> PianoModel {
@@ -236,7 +243,7 @@ pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, sha
         tk.iter()
             .map(|&k| {
                 let i = idx(k);
-                let mut best = (x[i], judge.cost(k, base) + COST_PER_MM * x[i].abs());
+                let mut best = if allowed(&line, k, x[i]) { (x[i], judge.cost(k, base) + COST_PER_MM * x[i].abs()) } else { (0.0, f64::INFINITY) };
                 for (g, r) in trials.iter().filter(|(g, _)| *g != x[i] && allowed(&line, k, *g)) {
                     let c = judge.cost(k, r) + COST_PER_MM * g.abs() + GAIN;
                     if c < best.1 {
@@ -253,7 +260,9 @@ pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, sha
         for &k in tk.iter().filter(|&&k| allowed(&line, k, g)) {
             xg[idx(k)] = g;
         }
-        trials.push((g, bench.render(&with_strike(model, &xg), &tk, &format!("treble at {g:+} mm"))?));
+        // (At the law with every key already there: the base's renders.)
+        let r = if xg == x { base.iter().filter(|((k, _), _)| tk.contains(k)).map(|(key, p)| (*key, p.clone())).collect() } else { bench.render(&with_strike(model, &xg), &tk, &format!("treble at {g:+} mm"))? };
+        trials.push((g, r));
         bench.progress.set_places(best_so_far(&trials));
     }
     let (lo, hi) = bounds();
@@ -261,12 +270,20 @@ pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, sha
         .iter()
         .map(|&k| {
             let i = idx(k);
-            let mut c = vec![(x[i], judge.cost(k, base) + COST_PER_MM * x[i].abs())];
+            // A key's own place is a candidate only where a technician could
+            // give it (set by hand beyond the bounds, it is not kept).
+            let mut c = Vec::new();
+            if allowed(&line, k, x[i]) {
+                c.push((x[i], judge.cost(k, base) + COST_PER_MM * x[i].abs()));
+            }
             c.extend(trials.iter().filter(|(g, _)| *g != x[i] && allowed(&line, k, *g)).map(|(g, r)| (*g, judge.cost(k, r) + COST_PER_MM * g.abs() + GAIN)));
             (i, c)
         })
         .collect();
     let pick = chain_choice(&chain, smooth, 0.5 * (hi - lo));
+    // Where a candidate is not borne out: the key's own place, or the law
+    // where its own is out of bounds.
+    let fallback = |k: u8| if allowed(&line, k, x[idx(k)]) { x[idx(k)] } else { 0.0 };
     let mut cand = x;
     for (c, &j) in chain.iter().zip(&pick) {
         cand[c.0] = c.1[j].0;
@@ -279,8 +296,8 @@ pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, sha
         let mut kept = cand;
         for &k in &tk {
             let i = idx(k);
-            if cand[i] != x[i] && judge.cost(k, &r) >= judge.cost(k, base) - KEEP {
-                kept[i] = x[i];
+            if cand[i] != fallback(k) && judge.cost(k, &r) >= judge.cost(k, base) - KEEP {
+                kept[i] = fallback(k);
             }
         }
         bench.progress.set_places(shown(&kept));
@@ -331,4 +348,29 @@ pub fn even_treble(model: &PianoModel, threads: usize, progress: &Progress) -> R
     let placed = treble(&mut bench, &bench_m, &base, Aim::Even, &HashSet::new(), x, SMOOTH).map_err(|e| e.to_string())?;
     progress.done.store(progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
     Ok(placed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A trial stays where a technician could put the hammer: the law always,
+    /// ±1 mm from C7, and C8 within a real grand's 1/12 to 1/17.
+    #[test]
+    fn the_trials_keep_a_real_grands_range() {
+        let model = PianoModel::default();
+        let line = Line::of(&model, Quality::Full);
+        let c8 = idx(HIGH);
+        let beta = |mm: f64| line.beta_law[c8] + (line.hung_mm[c8] + mm) / line.length_mm[c8];
+        for k in LOW..=HIGH {
+            assert!(allowed(&line, k, 0.0), "the law at {k}");
+        }
+        for g in GRID {
+            assert_eq!(allowed(&line, 97, g), g.abs() <= TOP_MM, "{g} mm at C#7");
+            if g != 0.0 && allowed(&line, HIGH, g) {
+                assert!((NEAREST - 1e-9..=FARTHEST_C8 + 1e-9).contains(&beta(g)), "{g} mm at C8: 1/{:.1}", 1.0 / beta(g));
+            }
+        }
+        assert!(!allowed(&line, 100, 2.0) && allowed(&line, 90, 2.0));
+    }
 }

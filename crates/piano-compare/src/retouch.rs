@@ -707,19 +707,24 @@ pub(crate) type Keys = HashSet<(u8, u8)>;
 /// Splendid's pp and mf are the same files), which give no row in the cost:
 /// a note counts once. A layer left with no row of its own is not fitted
 /// (nor rendered).
-pub(crate) fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, Results, Keys), String> {
+/// `pass` names the run in its messages ("retouch", "strike"), its option
+/// `--<pass>-layers`. A layer asked twice is counted once.
+pub(crate) fn choose_layers(reference: Option<&Results>, asked: &[u8], pass: &str) -> Result<(Vec<u8>, Results, Keys), String> {
     let lname = |l: u8| LAYERS.iter().find(|x| x.0 == l).map_or("?", |x| x.1);
+    let mut asked = asked.to_vec();
+    asked.sort();
+    asked.dedup();
     let Some(r) = reference else {
-        return Ok((if asked.is_empty() { vec![8, 13] } else { asked.to_vec() }, Results::new(), HashSet::new()));
+        return Ok((if asked.is_empty() { vec![8, 13] } else { asked }, Results::new(), HashSet::new()));
     };
     let has = |l: u8| r.keys().any(|k| k.1 == l);
     let mut layers: Vec<u8> = if asked.is_empty() {
         [8u8, 13].into_iter().filter(|&l| has(l)).collect()
     } else {
         if let Some(&l) = asked.iter().find(|&&l| !has(l)) {
-            return Err(format!("--retouch-layers: the reference has no {} layer", lname(l)));
+            return Err(format!("--{pass}-layers: the reference has no {} layer", lname(l)));
         }
-        asked.to_vec()
+        asked
     };
     layers.sort();
     layers.dedup();
@@ -735,7 +740,7 @@ pub(crate) fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result
         }
         if let Some(&(_, o)) = dropped.first() {
             eprintln!(
-                "retouch: the reference's {} and {} are the same recording at {} key{}: counted once there, as {}",
+                "{pass}: the reference's {} and {} are the same recording at {} key{}: counted once there, as {}",
                 lname(l),
                 lname(o),
                 dropped.len(),
@@ -1193,7 +1198,7 @@ pub fn run(
         cache.lock().unwrap().save();
         Some(r)
     };
-    let (layers, recorded, shared) = choose_layers(reference.as_ref(), &opts.layers)?;
+    let (layers, recorded, shared) = choose_layers(reference.as_ref(), &opts.layers, "retouch")?;
     let lnames: Vec<&str> = layers.iter().filter_map(|&l| LAYERS.iter().find(|x| x.0 == l).map(|x| x.1)).collect();
     let ref_meas: Meas = recorded.iter().map(|(k, a)| (*k, scaled(a))).collect();
     let mut x: Values = [[0.0; N]; 4];
@@ -1225,8 +1230,12 @@ pub fn run(
     let mut search = Search { bench, obj, tables: opts.tables.clone(), smooth: opts.smooth, fitted, undamped: free };
     let mut meas = base.clone();
     let mut log = Vec::new();
-    let steps: [(&str, bool); 3] = [("voicing, strike, blow (1)", true), ("unison", false), ("voicing, strike, blow (2)", true)];
-    for (n, (label, linear)) in steps.into_iter().enumerate() {
+    // The linear rounds' label: the tables they fit.
+    let linear: Vec<&str> = opts.tables.iter().filter(|&&t| t != Table::Unison).map(|t| t.name()).collect();
+    let linear = if linear.is_empty() { "none".to_string() } else { linear.join(", ") };
+    let steps: [(String, bool); 3] = [(format!("{linear} (1)"), true), ("unison".into(), false), (format!("{linear} (2)"), true)];
+    for (n, (label, linear)) in steps.iter().enumerate() {
+        let (label, linear) = (label.as_str(), *linear);
         let (nx, nm, kept) = if linear { search.linear_round(&x, &meas, label, n == 0) } else { search.unison_round(&x, &meas, label) };
         x = nx;
         meas = nm;
@@ -1574,14 +1583,14 @@ mod tests {
             r.insert((k, 8), recording(k as f64));
             r.insert((k, 13), recording(1.0));
         }
-        assert_eq!(choose_layers(Some(&r), &[]).unwrap().0, vec![8, 13]);
-        let (layers, kept, shared) = choose_layers(Some(&r), &[4, 8, 13]).unwrap();
+        assert_eq!(choose_layers(Some(&r), &[], "retouch").unwrap().0, vec![8, 13]);
+        let (layers, kept, shared) = choose_layers(Some(&r), &[4, 8, 13], "retouch").unwrap();
         assert_eq!(layers, vec![8, 13]);
         assert!(!kept.keys().any(|k| k.1 == 4));
         assert!(shared.contains(&(40, 4)) && shared.contains(&(60, 4)));
-        assert!(choose_layers(Some(&r), &[4]).is_ok());
+        assert!(choose_layers(Some(&r), &[4], "retouch").is_ok());
         r.retain(|k, _| k.1 != 13);
-        assert_eq!(choose_layers(Some(&r), &[]).unwrap().0, vec![8]);
+        assert_eq!(choose_layers(Some(&r), &[], "retouch").unwrap().0, vec![8]);
     }
 
     #[test]
@@ -1593,7 +1602,7 @@ mod tests {
         r.insert((61, 8), recording(6.0));
         r.insert((60, 13), recording(5.0));
         r.insert((62, 13), recording(7.0));
-        let (layers, kept, shared) = choose_layers(Some(&r), &[]).unwrap();
+        let (layers, kept, shared) = choose_layers(Some(&r), &[], "retouch").unwrap();
         assert_eq!(layers, vec![8, 13]);
         assert_eq!(kept.len(), 4);
         assert_eq!(shared, HashSet::from([(60, 8)]));
@@ -1613,7 +1622,7 @@ mod tests {
         r.insert((62, 13), recording(5.0));
         let model: Meas = (LOW..=HIGH).flat_map(|k| [8u8, 13].map(|l| ((k, l), [Some(1.0); NM]))).collect();
         let objective = |asked: &[u8]| {
-            let (layers, rec, shared) = choose_layers(Some(&r), asked).unwrap();
+            let (layers, rec, shared) = choose_layers(Some(&r), asked, "retouch").unwrap();
             let reference: Meas = rec.iter().map(|(k, a)| (*k, scaled(a))).collect();
             (layers.clone(), Objective::new(Target::Match, &model, &reference, &layers, &shared))
         };

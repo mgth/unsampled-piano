@@ -1599,6 +1599,11 @@ pub struct NoteParams {
     /// Striking point relative to the string length, from the agraffe end
     /// (the bridge is at the other end).
     pub strike_pos: f64,
+    /// The strike point as the hammers hang (the law and its spread),
+    /// before the technician moves this key's hammer on its shank: where
+    /// the fixed hardware stands (the damper, the strings' ends as drawn),
+    /// which a hammer moved alone does not take along.
+    pub strike_hung: f64,
     /// Each string's departure from `strike_pos` (share of the length; first
     /// `strings` entries, zero mean).
     pub strike_offset: [f64; 3],
@@ -2127,10 +2132,16 @@ impl PianoModel {
         let tech = &self.technician;
         let contact_width = (0.008 - 0.004 * (m - 21.0) / 87.0) * self.contact_width_scale;
         // A hammer moved on its shank, by millimetres: never so near the
-        // agraffe that its felt would reach past the speaking length (nor
-        // lifted by that floor where the law is already nearer).
+        // agraffe that its felt would reach past the speaking length on any
+        // of its strings (the unison's own strike offsets counted). A key
+        // the technician has touched gets that clearance even where the law
+        // alone would not leave it (a felt widened past the law's room); an
+        // untouched key stays on the law, bit for bit.
+        let strike_hung = strike_pos;
+        let strike_offset = self.unison.strike_offsets(note);
         let strike_pos = if tech.strike.at(note) != 0.0 {
-            let floor = (0.5 * contact_width / length).min(strike_pos);
+            let nearest = strike_offset[..self.unison.strings(note)].iter().copied().fold(0.0, f64::min);
+            let floor = 0.5 * contact_width / length - nearest;
             (strike_pos + tech.strike_shift(note) / length).max(floor)
         } else {
             strike_pos
@@ -2175,7 +2186,8 @@ impl PianoModel {
             tension,
             mu,
             strike_pos,
-            strike_offset: self.unison.strike_offsets(note),
+            strike_hung,
+            strike_offset,
             contact_width,
             hammer,
             strings: self.unison.strings(note),
@@ -2472,10 +2484,23 @@ mod tests {
         m.technician.unison.set(69, -3.0);
         let closest = m.note(69).detune;
         assert!(m.note(69).hammer.q0 > 0.0 && closest[2] - closest[0] > 0.0 && closest[2] - closest[0] < b.detune[2] - b.detune[0]);
-        // A hammer moved past the agraffe stops where its felt meets the string's end.
+        // A hammer moved past the agraffe stops where its felt meets the
+        // string's end, on the string nearest it.
         m.technician.strike.set(69, -1000.0);
         let near = m.note(69);
         assert!((near.strike_pos * near.length - 0.5 * near.contact_width).abs() < 1e-12);
+        assert_eq!(near.strike_hung, b.strike_pos, "the fixed hardware stays where the hammers hang");
+        let mut apart = m;
+        apart.unison.strike_spread = 4e-4;
+        let n = apart.note(69);
+        let nearest = (0..n.strings).map(|s| n.strike_pos + n.strike_offset[s]).fold(f64::INFINITY, f64::min);
+        assert!(n.strike_offset[..n.strings].iter().any(|&o| o < 0.0));
+        assert!((nearest * n.length - 0.5 * n.contact_width).abs() < 1e-12, "the felt clears the capo on every string");
+        // Even where a widened felt leaves the law itself no room.
+        let mut wide = PianoModel { contact_width_scale: 2.0, ..law };
+        wide.technician.strike.set(108, -1.0);
+        let top = wide.note(108);
+        assert!(top.strike_pos * top.length >= 0.5 * top.contact_width - 1e-12);
         // One speed for the render and for the diagnostics.
         m.technician.blow.set(69, 0.15);
         assert!((m.hammer_speed(69, 80) / law.hammer_speed(69, 80) - 1.15).abs() < 1e-6);

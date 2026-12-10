@@ -14,7 +14,7 @@ The model's laws run smoothly along the keyboard, and what varies from key to ke
 |---|---|---|---|
 | `voicing` | needling a hammer softer, filing or hardening it | felt stiffness Q0 × (1 + v) | −0.5 to +1 |
 | `unison` | how close the key's strings are tuned | the unison's width × (1 + v), never under the law's least spread | −1 to +2 |
-| `strike` | the hammer's place on its shank, the strike line | the law's strike point + v mm, never nearer the agraffe than half the felt's contact | ±2 mm |
+| `strike` | the hammer's place on its shank, the strike line | the law's strike point + v mm, the felt clear of the agraffe on each of the key's strings; the damper and the strings stay where they are | ±2 mm |
 | `blow` | let-off, blow distance, the key's friction | hammer speed × (1 + v) | ±0.15 |
 
 In the file, only the keys that are set, as pairs of MIDI note and value:

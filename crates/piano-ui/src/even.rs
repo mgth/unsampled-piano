@@ -20,7 +20,7 @@ use piano_technician::Progress;
 use crate::widgets::{self, note_name};
 
 const HELP: &str = "Places the hammers from C6 to C8 so that partials 2 and 3 stand evenly against the first along the \
-     treble, at mf and ff: eight trial places on every key (±2 mm, ±1 mm from C7, never nearer the agraffe than 1/17 \
+     treble, at mf and ff: trial places on every key (±2 mm by 0.5, ±1 mm from C7, never nearer the agraffe than 1/17 \
      of the string), one chosen per key along the keyboard, kept only where a render bears it out. The same pass as \
      the compare tool's --strike none --strike-target even. Heard on the compare tool's bench (close microphones, a \
      studio, fixed velocities, a flat equaliser): the listening chosen here plays no part. About 500 notes rendered \

@@ -52,8 +52,12 @@ const MIN_PARTIALS: usize = 10;
 /// analysis's 12 kHz and the strike point no longer acts as a comb.
 const COMB_LAST: u8 = 83;
 /// An octave's reading is trusted when, on the model's renders, its key
-/// departures err by at most this (mm rms) from those the model has.
+/// departures err by at most this (mm rms) from those the model has, and
+/// by less than `TRUST_SHARE` of their own spread: a reading that gave
+/// every key the same place would err by the spread itself, and an octave
+/// whose hammers hang in line (no spread) proves nothing.
 const TRUST_MM: f64 = 0.6;
+const TRUST_SHARE: f64 = 0.75;
 /// An octave is judged on this many keys at least.
 const TRUST_KEYS: usize = 6;
 /// A reference key's reading is kept when its layers, read apart, agree
@@ -163,7 +167,7 @@ pub fn run(
         cache.lock().unwrap().save();
         Some(r)
     };
-    let (layers, recorded, shared) = choose_layers(reference.as_ref(), &opts.layers)?;
+    let (layers, recorded, shared) = choose_layers(reference.as_ref(), &opts.layers, "strike")?;
     let lname = |l: u8| LAYERS.iter().find(|x| x.0 == l).map_or("?", |x| x.1);
     let lnames: Vec<&str> = layers.iter().map(|&l| lname(l)).collect();
     let line = Line::of(model, quality);
@@ -197,7 +201,7 @@ pub fn run(
         let ks: Vec<u8> = comb_keys.iter().copied().filter(|&k| octave(k) == o).collect();
         let err: Vec<f64> = ks.iter().filter_map(|k| Some(model_dep.get(k)? - true_dep.get(k)?)).collect();
         let spread: Vec<f64> = ks.iter().filter_map(|k| true_dep.get(k).copied()).collect();
-        let ok = err.len() >= TRUST_KEYS && rms(&err) <= TRUST_MM;
+        let ok = err.len() >= TRUST_KEYS && rms(&err) <= TRUST_MM && rms(&err) < TRUST_SHARE * rms(&spread);
         if ok {
             trusted.extend(ks.iter().copied());
         }
@@ -214,15 +218,19 @@ pub fn run(
     if reference.is_some() {
         for &k in &comb_keys {
             let Some((mm, edge)) = read(&recorded, k) else { continue };
-            let apart: Vec<f64> = notes_of(&recorded, k).iter().filter_map(|n| comb(&[n.as_slice()], line.beta_law[idx(k)], line.length_mm[idx(k)])).filter(|r| !r.1).map(|r| r.0).collect();
+            // Each layer read apart: the ones the pooled reading used (those
+            // with enough partials), none of them at the search's edge.
+            let apart: Vec<(f64, bool)> = notes_of(&recorded, k).iter().filter_map(|n| comb(&[n.as_slice()], line.beta_law[idx(k)], line.length_mm[idx(k)])).collect();
+            let any_edge = apart.iter().any(|r| r.1);
+            let apart: Vec<f64> = apart.iter().map(|r| r.0).collect();
             let sd = if apart.len() >= 2 {
                 let m = apart.iter().sum::<f64>() / apart.len() as f64;
                 (apart.iter().map(|v| (v - m).powi(2)).sum::<f64>() / (apart.len() - 1) as f64).sqrt()
             } else {
                 0.0
             };
-            let kept = !edge && sd <= AGREE_MM;
-            ref_keys.push(json!({ "key": note_name(k), "midi": k, "read_mm": mm, "at_edge": edge, "layers_sd_mm": sd, "kept": kept }));
+            let kept = !edge && !any_edge && sd <= AGREE_MM;
+            ref_keys.push(json!({ "key": note_name(k), "midi": k, "read_mm": mm, "at_edge": edge, "a_layer_at_edge": any_edge, "layers_sd_mm": sd, "kept": kept }));
             if kept {
                 ref_read.insert(k, mm);
             }
@@ -234,14 +242,19 @@ pub fn run(
             register.push(json!({ "from": note_name(ks[0]), "to": note_name(*ks.last().unwrap()), "reference_median_mm": median(v.clone()), "model_median_mm": median(m), "keys": v.len() }));
         }
         if opts.target == Target::Match {
+            // Each trusted key moved by what its comb, read the same way on
+            // the model as it plays (its table included) and on the
+            // reference, still misses: a key already matched stays.
             let ref_dep = departures(&ref_read);
-            let hung_dep = departures(&(LOW..=HIGH).map(|k| (k, line.hung_mm[idx(k)])).collect());
             for (&k, &d) in &ref_dep {
+                let Some(&m) = model_dep.get(&k) else { continue };
                 if trusted.contains(&k) {
                     let (lo, hi) = Table::Strike.bounds(k);
-                    let v = quantise(d - hung_dep[&k]).clamp(lo, hi);
-                    x[idx(k)] = v;
-                    set_comb.insert(k, v);
+                    let v = quantise(x_in[idx(k)] + d - m).clamp(lo, hi);
+                    if v != x_in[idx(k)] {
+                        x[idx(k)] = v;
+                        set_comb.insert(k, v);
+                    }
                 }
             }
         }
@@ -253,10 +266,27 @@ pub fn run(
         let after_read: BTreeMap<u8, f64> = comb_keys.iter().filter_map(|&k| read(&after, k).filter(|r| !r.1).map(|r| (k, r.0))).collect();
         let ad = departures(&after_read);
         let refd = departures(&ref_read);
-        let gap = |d: &BTreeMap<u8, f64>| rms(&set_comb.keys().filter_map(|k| Some(d.get(k)? - refd.get(k)?)).collect::<Vec<_>>());
+        // On the keys read before, after and on the reference alike.
+        let common: Vec<u8> = set_comb.keys().copied().filter(|k| model_dep.contains_key(k) && ad.contains_key(k) && refd.contains_key(k)).collect();
+        let gap = |d: &BTreeMap<u8, f64>| rms(&common.iter().map(|k| d[k] - refd[k]).collect::<Vec<_>>());
         let (b, a) = (gap(&model_dep), gap(&ad));
-        eprintln!("strike: the model's comb against the reference's line, {} keys: {b:.2} -> {a:.2} mm rms", set_comb.len());
-        closure = json!({ "keys": set_comb.len(), "before_mm_rms": b, "after_mm_rms": a });
+        // A comb that follows the reference less than before is not kept.
+        let reverted = common.is_empty() || a.partial_cmp(&b) != Some(std::cmp::Ordering::Less);
+        eprintln!(
+            "strike: the model's comb against the reference's line, {} keys: {b:.2} -> {a:.2} mm rms{}",
+            common.len(),
+            if reverted { ": not kept, the keys back as they came" } else { "" }
+        );
+        closure = json!({ "keys": set_comb.len(), "keys_compared": common.len(), "before_mm_rms": b, "after_mm_rms": a, "reverted": reverted });
+        if reverted {
+            for k in set_comb.keys() {
+                x[idx(*k)] = x_in[idx(*k)];
+            }
+        }
+    }
+    let comb_evidence = !set_comb.is_empty();
+    if closure["reverted"] == true {
+        set_comb.clear();
     }
 
     // The treble: trial places on every key, chosen along the keyboard.
@@ -279,6 +309,14 @@ pub fn run(
         eprintln!("strike: treble, {} keys judged, {moved} moved; cost {before_t:.0} -> {after_t:.0}", placed.keys.len());
     }
     let tk = &placed.keys;
+
+    if opts.target == Target::Match && !comb_evidence && tk.is_empty() {
+        return Err(format!(
+            "--strike {}: no key gives usable evidence (no readable comb in a trusted octave, no balance of partials 2 and 3 in the treble); nothing written",
+            opts.reference
+        )
+        .into());
+    }
 
     // The files.
     let fitted = with_strike(model, &x);
@@ -388,5 +426,12 @@ mod tests {
     fn too_few_partials_read_nothing() {
         let n: Vec<Option<f32>> = note(0.12).into_iter().take(MIN_PARTIALS - 1).collect();
         assert!(comb(&[n.as_slice()], 0.12, 1000.0).is_none());
+    }
+
+    /// A layer asked twice counts once, with a reference or without.
+    #[test]
+    fn a_layer_asked_twice_counts_once() {
+        assert_eq!(choose_layers(None, &[8, 8, 13], "strike").unwrap().0, vec![8, 13]);
+        assert_eq!(choose_layers(None, &[13, 8, 13], "strike").unwrap().0, vec![8, 13]);
     }
 }

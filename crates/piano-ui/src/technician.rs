@@ -79,8 +79,9 @@ impl TechView {
         ui.label(
             RichText::new(
                 "What a technician sets key by key so that the instrument is even. Each value is a deviation from the law of \
-                 the whole keyboard: 0 % is the law, +10 % ten per cent more. Pick a key on a strip, or play it on the \
-                 keyboard, set its value and listen.",
+                 the whole keyboard, 0 being the law on every table: the strike point in millimetres (+1 mm one millimetre \
+                 further from the agraffe), the other three in per cent (+10 % ten per cent more). Pick a key on a strip, or \
+                 play it on the keyboard, set its value and listen.",
             )
             .weak(),
         );
