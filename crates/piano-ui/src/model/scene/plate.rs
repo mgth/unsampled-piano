@@ -485,13 +485,17 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
     // over those with agraffes (see [`BAR_THIN`]).
     let thick = capo.first().copied().unwrap_or(THICK_FROM).clamp(22, 108);
     let (thin_y, thick_y) = (ends[(thick - 22) as usize].0 .1, ends[(thick - 21) as usize].0 .1);
+    // (A capo bar from a key on the bass side of where the bass's struts
+    // leave the bar, which no piano has: down from the bass wall, on its
+    // nose all along.)
+    let raised_from = if raised_to > thick_y + 0.01 { raised_to } else { bar_xy.first().map_or(raised_to, |p| p.0) };
     let bar_line: Vec<(f64, f64, f64, f64)> = bar_xy
         .iter()
         .map(|&(y, x)| {
             let d = depth * (BAR_THIN + (1.0 - BAR_THIN) * ((thin_y - y) / (thin_y - thick_y).max(1e-6)).clamp(0.0, 1.0));
             // (Under the capo bar, on its strings' ends.)
             let low = capo.iter().find(|&&m| (ends[(m - 21) as usize].0 .1 - y).abs() < 1e-9).map_or(treble_top, |&m| under(m) + depth);
-            let f = ((raised_to - y) / (raised_to - thick_y).max(1e-6)).clamp(0.0, 1.0);
+            let f = ((raised_from - y) / (raised_from - thick_y).max(1e-6)).clamp(0.0, 1.0);
             let top = low + (top_bass - low).max(0.0) * (1.0 + (std::f64::consts::PI * f).cos()) / 2.0;
             (y, x, top, d)
         })
@@ -558,9 +562,9 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
                 None => at_bar,
             };
             // Its underside where it starts: the bar's top less its depth
-            // (their tops flush), the stem's at its node.
+            // (their tops flush), at the stem's start for those from its node.
             let lo0 = match arm {
-                Some(_) => top_bass - depth,
+                Some((s0, _, _)) => bar_at(s0.1).1 - depth,
                 None if grand => bar_at(start.1).1 - depth,
                 None => over,
             };
@@ -596,7 +600,7 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
     let mut struts = struts;
     // The stem at the bass's break, level from the bar to its node.
     if let Some((start, w, at)) = node {
-        struts.push((start, w, at, at + 1.0, true, Rise::Level, 0.0, top_bass - depth));
+        struts.push((start, w, at, at + 1.0, true, Rise::Level, 0.0, bar_at(start.1).1 - depth));
     }
 
     // Under each bridge's hitch pins, from a little in front of them out
@@ -739,11 +743,11 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
         // A grand's leave the bar at its height there, their tops flush:
         // those in the gaps run on level, those beside the bass strings on
         // at the bar's height over them, sloping only past the dampers to
-        // their bridge, the others rise over the dampers behind the
-        // hammers.
+        // their bridge's height (down where the dampers held them higher),
+        // the others rise over the dampers behind the hammers.
         let (over, low) = match rise {
             Rise::Level => (bar_lo, bar_lo),
-            Rise::Bass => (bar_lo, low.max(bar_lo)),
+            Rise::Bass => (bar_lo, low),
             Rise::Over => (over, low),
         };
         let hump = grand && matches!(rise, Rise::Over);
@@ -759,9 +763,15 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
         let risen = if grand && hump { ((hx + HUMP_END - start.0) / u.0).max(0.04) } else { 0.0 };
         cuts.extend((1..=6).map(|k| risen * k as f64 / 6.0));
         cuts.extend((0..=6).map(|k| bridge + PAST_BRIDGE + (t - bridge - PAST_BRIDGE) * k as f64 / 6.0));
-        cuts.retain(|&s| (0.0..=t).contains(&s));
+        // (Its end exactly where it ends: the stem's at its node, whose
+        // other cuts all lie past it.)
+        cuts.retain(|&s| (0.0..t).contains(&s));
+        cuts.push(t);
         cuts.sort_by(f64::total_cmp);
         cuts.dedup_by(|a, b| (*a - *b).abs() < 0.003);
+        if let Some(last) = cuts.last_mut() {
+            *last = t;
+        }
         let mut web = Vec::with_capacity(cuts.len());
         let mut flange = Vec::with_capacity(cuts.len());
         let smooth = |v: f64| {

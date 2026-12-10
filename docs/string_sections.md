@@ -23,7 +23,7 @@ Sources and their weight:
 
 What else the sources say, and what they do not:
 
-- **The gaps' width** is published nowhere. Read off the photograph, at the dampers' line: the space between the last head of a block and the first of the next is 12 to 15 pixels wider than between two neighbours, at 1.1 mm a pixel (the keyboard's 88 keys over 1114 pixels): **13 to 16 mm, ± 4 mm**, at each of the four breaks, the bass's included. The model takes 14 mm for all four. The same gap at the agraffes and at the bridge is an assumption (a bar of constant width along the strings); the photograph is too coarse to measure it there.
+- **The gaps' width** is published nowhere. Read off the photograph, at the dampers' line: the space between the last head of a block and the first of the next is 12 to 15 pixels wider than between two neighbours, at 1.1 mm a pixel (the keyboard's 88 keys over 1114 pixels): **13 to 16 mm, ± 4 mm**, at each of the four breaks, the bass's included. The model took 14 mm for all four; since 2026-12-10 the bass's is 44 mm (a second photograph from above, its dampers either side some 3.3 cm apart; see "Still not like the photograph" below), the three others still 14 mm. The same gap at the agraffes and at the bridge is an assumption (a bar of constant width along the strings); the photograph is too coarse to measure it there.
 - **The bars.** Seen from the keyboard: one each side of the bass strings, a short one that stops at the front bar between keys 35 and 36 (on the 1884 D it does not run to the back of the plate), a full one between 53 and 54, another between 71 and 72, and the removable diagonal bar across the tenor.
 - **The bridge under the bars.** The D's dimensioned drawing (Boutillon, Ege and Paulello 2012, arXiv 1210.3948, fig. 2) shows the long bridge with two small steps in its line in the treble, where the two full bars cross it, and none in the tenor. Their size is not dimensioned. Not modelled: the bridge's line is unchanged.
 - **Agraffes and capo bar.** Agraffes up to key 53, the capo bar on the two top sections (secondary sources). The model does not tell them apart.
@@ -46,7 +46,9 @@ The microphones see the board, not the strings: the strings' places reach them o
 
 `soundboard.string_sections`: up to four pairs of a section's lowest key (MIDI) and the gap below it, in metres across the strings. The Concert grand's are
 
-    string_sections = [[41.0, 0.014], [56.0, 0.014], [74.0, 0.014], [92.0, 0.014]]
+    string_sections = [[41.0, 0.044], [56.0, 0.014], [74.0, 0.014], [92.0, 0.014]]
+
+(the bass's break, at F2, 44 mm since 2026-12-10, 14 mm before: the measurements below were made with 14 mm at all four; on the long bridge, which the bass's gap does not touch, nothing changed).
 
 - **On the long bridge** the gaps come out of the keys' spacing (`bridge_place`): the two end keys stay where the measured layout has them, each gap counts as its width over the keys' spacing across the strings there (the bridge runs at an angle to the strings: 14 mm across is 33 mm along it at G♯3, 19 mm at D5, 15 mm at G♯6), and each section's keys draw 3 to 4 % closer. The bridge itself does not move: its line, its beam in the board's modes and its heights are built along `bridge_curve_at`, the curve at equal steps.
 - **The break from the bass** (the pair at `main_bridge_from`) parts the hammers only: the two bridges are apart already.
@@ -316,7 +318,7 @@ The sections are the instrument's real geometry, and the instrument view is true
 - The hole at G5–A5 on the new outline (above): whether it is heard; and it was read at the close microphones only, not at the player's place.
 - **Not heard and not played.** Listening page: `out/ab_sections/index.html` (the keys either side of each break and six keys in a row across it; preset, candidate, commercial D, real grand). Keyboard: `out/keyboard/instruments/String sections trial/`, with this branch's player (another build does not know the parameter). The sections went into the preset without a listening remark.
 - The counts 15 and 17 of the tenor and the top section rest on the photograph and on the three others; the breaks 35|36 and 71|72 have no written source.
-- The gap's width, 14 mm, is read off one photograph at the dampers' line, ± 4 mm; taken the same at the bridge and the agraffes, and the same at all four breaks.
+- The gaps' width, 14 mm, is read off one photograph at the dampers' line, ± 4 mm; taken the same at the bridge and the agraffes, and the same at the three breaks on the long bridge. The bass's, 44 mm, from a second photograph from above (± 5 mm), counts for the hammers and the dampers only.
 - The GPU's 3D view was not opened in a window: the scene is the same one, checked through the software drawing (`PIANO_SHOTS`).
 - Not modelled: the bridge's steps under the two full bars, agraffes against capo bar (drawn since, above; the engine still does not tell them apart), the hammers' boring angle, the strings' direction per section (the main strings still run from the hammers' line to the bridge as before), the bars themselves in the frame's plate (a plate of uniform mass and stiffness, docs/frame_rim.md), and the sympathetic strings' regions, which still follow the bridge.
 - The plan sketch of the parameter pages draws the bridge points, which follow; it has no struts.

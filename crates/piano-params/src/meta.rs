@@ -218,13 +218,13 @@ const CURATED: &[(&str, &str, &str, f64, f64, bool)] = &[
     // The sections' lowest keys are MIDI notes kept as floats (pairs with
     // their gaps): 22–108 start a section, anything lower is none.
     ("soundboard.string_sections[0][0]", "2nd section's lowest key (below 22: none)", "", 0.0, 108.0, false),
-    ("soundboard.string_sections[0][1]", "Gap below the 2nd section", "m", 0.0, 0.03, false),
+    ("soundboard.string_sections[0][1]", "Gap below the 2nd section", "m", 0.0, 0.05, false),
     ("soundboard.string_sections[1][0]", "3rd section's lowest key (below 22: none)", "", 0.0, 108.0, false),
-    ("soundboard.string_sections[1][1]", "Gap below the 3rd section", "m", 0.0, 0.03, false),
+    ("soundboard.string_sections[1][1]", "Gap below the 3rd section", "m", 0.0, 0.05, false),
     ("soundboard.string_sections[2][0]", "4th section's lowest key (below 22: none)", "", 0.0, 108.0, false),
-    ("soundboard.string_sections[2][1]", "Gap below the 4th section", "m", 0.0, 0.03, false),
+    ("soundboard.string_sections[2][1]", "Gap below the 4th section", "m", 0.0, 0.05, false),
     ("soundboard.string_sections[3][0]", "5th section's lowest key (below 22: none)", "", 0.0, 108.0, false),
-    ("soundboard.string_sections[3][1]", "Gap below the 5th section", "m", 0.0, 0.03, false),
+    ("soundboard.string_sections[3][1]", "Gap below the 5th section", "m", 0.0, 0.05, false),
     ("soundboard.lid_angle", "Lid angle (0: shut)", "°", 0.0, 60.0, false),
     ("soundboard.lid_removed", "Lid removed", "", 0.0, 1.0, false),
     ("frame.capo_bar", "Capo bar in the treble", "", 0.0, 1.0, false),
