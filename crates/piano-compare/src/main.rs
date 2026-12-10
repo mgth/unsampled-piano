@@ -56,10 +56,11 @@ struct Cli {
     /// measures to this JSON file.
     #[arg(long, value_name = "FILE", conflicts_with = "no_model")]
     score: Option<PathBuf>,
-    /// Print where C8's hammer strikes, as hung and as played (shares of
-    /// its speaking length, as JSON), and exit: the parameter search keeps
-    /// it within a real grand's 1/12 to 1/17 (tools/compare_search.py).
-    #[arg(long)]
+    /// Print where C8's hammer strikes on the law alone, as hung and as
+    /// played (shares of its speaking length, as JSON), and exit: the
+    /// parameter search keeps it within a real grand's 1/12 to 1/17
+    /// (tools/compare_search.py). Alone: not with another headless command.
+    #[arg(long, conflicts_with_all = ["score", "strike", "retouch", "no_model"])]
     c8_strike: bool,
     /// With --score: real pianos left out of the band (their keys, comma separated).
     #[arg(long, value_delimiter = ',', requires = "score")]
@@ -189,7 +190,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let spec = spec.as_ref().ok_or("--c8-strike needs the model")?;
         let played = spec.quality.apply(&spec.model).with_macros();
         let n = played.note(108);
-        println!("{}", serde_json::json!({ "hung": n.strike_hung, "played": n.strike_pos }));
+        let mut law = played;
+        law.strike_ratio_spread = 0.0;
+        law.technician.strike = piano_core::params::KeyTable::FLAT;
+        println!("{}", serde_json::json!({ "law": law.note(108).strike_pos, "hung": n.strike_hung, "played": n.strike_pos }));
         return Ok(());
     }
     if let Some(out) = &cli.score {

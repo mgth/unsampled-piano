@@ -165,6 +165,13 @@ fn comb_moves(model_read: &BTreeMap<u8, f64>, ref_read: &BTreeMap<u8, f64>, join
         .collect()
 }
 
+/// Per key read on both sides (its common layers, the model's reading,
+/// the reference's), one side's readings at `keys`.
+type Pairs = BTreeMap<u8, (Vec<u8>, f64, f64)>;
+fn side(pairs: &Pairs, reference: bool, keys: &[u8]) -> BTreeMap<u8, f64> {
+    keys.iter().filter_map(|k| pairs.get(k).map(|p| (*k, if reference { p.2 } else { p.1 }))).collect()
+}
+
 /// The values of `v` at `keys` alone.
 fn only(v: &BTreeMap<u8, f64>, keys: &[u8]) -> BTreeMap<u8, f64> {
     keys.iter().filter_map(|k| Some((*k, *v.get(k)?))).collect()
@@ -285,7 +292,13 @@ impl Treble {
         let mut rows: BTreeMap<u8, Vec<Row>> = BTreeMap::new();
         for &l in layers {
             for w in 0..2 {
-                let (ms, rs) = (series(model, l, w), series(reference, l, w));
+                let (mut ms, mut rs) = (series(model, l, w), series(reference, l, w));
+                if target == Target::Match {
+                    // Both trends on the keys read on both sides at this
+                    // layer, so that a key missing on one side moves neither.
+                    ms.retain(|k, _| rs.contains_key(k));
+                    rs.retain(|k, _| ms.contains_key(k));
+                }
                 let (mt, rt) = (retouch::trend(&ms), retouch::trend(&rs));
                 for k in TREBLE_FROM..=HIGH {
                     if shared.contains(&(k, l)) || !ms.contains_key(&k) {
@@ -370,6 +383,24 @@ pub fn run(
         let refs: Vec<&[Option<f32>]> = n.iter().map(|v| v.as_slice()).collect();
         comb(&refs, line.beta_law[idx(k)], line.length_mm[idx(k)])
     };
+    // A key's layers that read apart (enough partials), and its reading on
+    // given layers alone: the model and the reference are compared on the
+    // same (key, layer) pairs.
+    let readable = |r: &Results, k: u8| -> Vec<u8> {
+        layers
+            .iter()
+            .copied()
+            .filter(|&l| !shared.contains(&(k, l)))
+            .filter(|&l| r.get(&(k, l)).is_some_and(|a| comb(&[a.partials.as_slice()], line.beta_law[idx(k)], line.length_mm[idx(k)]).is_some()))
+            .collect()
+    };
+    let read_on = |r: &Results, k: u8, ls: &[u8]| -> Option<f64> {
+        let refs: Vec<&[Option<f32>]> = ls.iter().filter_map(|l| r.get(&(k, *l)).map(|a| a.partials.as_slice())).collect();
+        if refs.len() < ls.len() {
+            return None;
+        }
+        comb(&refs, line.beta_law[idx(k)], line.length_mm[idx(k)]).filter(|c| !c.1).map(|c| c.0)
+    };
 
     // The comb: read on the model where its strike points are known.
     let comb_keys: Vec<u8> = (LOW..=COMB_LAST).collect();
@@ -397,6 +428,9 @@ pub fn run(
     let mut ref_read: BTreeMap<u8, f64> = BTreeMap::new();
     let mut set_comb: BTreeMap<u8, f64> = BTreeMap::new();
     let mut joint: Vec<u8> = Vec::new();
+    // Per key read on both sides: its common layers, the model's reading
+    // and the reference's on them.
+    let mut pairs: Pairs = BTreeMap::new();
     let mut register = Vec::new();
     if reference.is_some() {
         for &k in &comb_keys {
@@ -418,21 +452,33 @@ pub fn run(
                 ref_read.insert(k, mm);
             }
         }
+        // Each reference key kept, read again with the model on the layers
+        // both have: neither side's reading pools a layer the other lacks.
+        for &k in ref_read.keys() {
+            let ls: Vec<u8> = readable(&recorded, k).into_iter().filter(|l| readable(&base, k).contains(l)).collect();
+            if ls.is_empty() {
+                continue;
+            }
+            if let (Some(m), Some(r)) = (read_on(&base, k, &ls), read_on(&recorded, k, &ls)) {
+                pairs.insert(k, (ls, m, r));
+            }
+        }
         for o in octave(LOW)..=octave(COMB_LAST) {
-            let v: Vec<f64> = ref_read.iter().filter(|(k, _)| octave(**k) == o).map(|(_, v)| *v).collect();
-            let m: Vec<f64> = model_read.iter().filter(|(k, _)| octave(**k) == o).map(|(_, v)| *v).collect();
+            let both: Vec<u8> = pairs.keys().copied().filter(|&k| octave(k) == o).collect();
+            let v: Vec<f64> = side(&pairs, true, &both).into_values().collect();
+            let m: Vec<f64> = side(&pairs, false, &both).into_values().collect();
             let ks: Vec<u8> = comb_keys.iter().copied().filter(|&k| octave(k) == o).collect();
             register.push(json!({ "from": note_name(ks[0]), "to": note_name(*ks.last().unwrap()), "reference_median_mm": median(v.clone()), "model_median_mm": median(m), "keys": v.len() }));
         }
-        // The keys judged: trusted, read on the model and on the reference.
-        // Both trends are taken on these keys alone, so that a key missing
-        // on one side moves neither's.
-        joint = model_read.keys().copied().filter(|k| trusted.contains(k) && ref_read.contains_key(k)).collect();
+        // The keys judged: in a trusted octave, read on both sides. Both
+        // trends are taken on these keys alone, so that a key missing on
+        // one side moves neither's.
+        joint = pairs.keys().copied().filter(|k| trusted.contains(k)).collect();
         if opts.target == Target::Match {
             // Each judged key moved by what its comb, read the same way on
             // the model as it plays (its table included) and on the
             // reference, still misses: a key already matched stays.
-            set_comb = comb_moves(&model_read, &ref_read, &joint, &x_in);
+            set_comb = comb_moves(&side(&pairs, false, &joint), &side(&pairs, true, &joint), &joint, &x_in);
             for (&k, &v) in &set_comb {
                 x[idx(k)] = v;
             }
@@ -442,16 +488,17 @@ pub fn run(
     let mut closure = serde_json::Value::Null;
     if !set_comb.is_empty() {
         let after = bench.render(&with_strike(model, &x), &comb_keys, "the comb's keys set");
-        let after_read: BTreeMap<u8, f64> = comb_keys.iter().filter_map(|&k| read(&after, k).filter(|r| !r.1).map(|r| (k, r.0))).collect();
+        // Read on the same layers as before and as the reference.
+        let after_read: BTreeMap<u8, f64> = joint.iter().filter_map(|&k| Some((k, read_on(&after, k, &pairs[&k].0)?))).collect();
         // On every judged key still read after (the keys set and their
         // neighbours, whose trends they move), each trend on those keys.
         let common: Vec<u8> = joint.iter().copied().filter(|k| after_read.contains_key(k)).collect();
-        let refd = departures(&only(&ref_read, &common));
+        let refd = departures(&side(&pairs, true, &common));
         let gap = |r: &BTreeMap<u8, f64>| {
             let d = departures(&only(r, &common));
             rms(&common.iter().map(|k| d[k] - refd[k]).collect::<Vec<_>>())
         };
-        let (b, a) = (gap(&model_read), gap(&after_read));
+        let (b, a) = (gap(&side(&pairs, false, &common)), gap(&after_read));
         // A comb that follows the reference less than before is not kept.
         let reverted = common.is_empty() || a.partial_cmp(&b) != Some(std::cmp::Ordering::Less);
         eprintln!(
@@ -617,16 +664,24 @@ pub fn run(
         }
     }
     let _ = writeln!(md, "\n{} keys judged on the comb, {} set from it.", joint.len(), set_comb.len());
-    if let (Some(b), Some(a)) = (closure["before_mm_rms"].as_f64(), closure["after_mm_rms"].as_f64()) {
-        if closure["reverted"] == true {
-            let _ = writeln!(
+    if !closure.is_null() {
+        let (b, a) = (closure["before_mm_rms"].as_f64(), closure["after_mm_rms"].as_f64());
+        let n = &closure["keys"];
+        let _ = match (closure["reverted"] == true, b, a) {
+            (false, Some(b), Some(a)) => writeln!(md, "Read again on the model with them, its comb against the reference's line: {b:.2} → {a:.2} mm rms."),
+            (true, Some(b), Some(a)) if a > b => writeln!(
                 md,
-                "The {} keys it would have set, read again on the model, took its comb further from the reference's line ({b:.2} → {a:.2} mm rms): not kept, the preset keeps those keys as they came ({b:.2} mm rms).",
-                closure["keys"]
-            );
-        } else {
-            let _ = writeln!(md, "Read again on the model with them, its comb against the reference's line: {b:.2} → {a:.2} mm rms.");
-        }
+                "The {n} keys it would have set, read again on the model, took its comb further from the reference's line ({b:.2} → {a:.2} mm rms): not kept, the preset keeps those keys as they came ({b:.2} mm rms)."
+            ),
+            (true, Some(b), Some(a)) => writeln!(
+                md,
+                "The {n} keys it would have set, read again on the model, brought its comb no closer to the reference's line ({b:.2} → {a:.2} mm rms): not kept, the preset keeps those keys as they came ({b:.2} mm rms)."
+            ),
+            _ => writeln!(
+                md,
+                "The {n} keys it would have set could not be read again on the model on any judged key, so nothing shows they follow the reference: not kept, the preset keeps those keys as they came."
+            ),
+        };
     }
     let _ = writeln!(md, "\n## The treble, from {}\n\n{} keys judged on partials 2 and 3 against the first at the attack, {moved} moved; cost {before_t:.0} → {after_t:.0} (floors of {FLOOR_DB} dB, squared).\n", note_name(TREBLE_FROM), tk.len());
     if !treble_json.is_empty() {
@@ -720,7 +775,7 @@ mod tests {
     #[test]
     fn a_matched_comb_stays_with_keys_missing() {
         let keys: Vec<u8> = (48..60).collect();
-        let x_in: [f64; 88] = std::array::from_fn(|i| if (LOW as usize + i) % 2 == 0 { 1.0 } else { -1.0 });
+        let x_in: [f64; 88] = std::array::from_fn(|i| if (LOW as usize + i).is_multiple_of(2) { 1.0 } else { -1.0 });
         // The model's line as played, its table in it; the reference's the same.
         let model_read: BTreeMap<u8, f64> = keys.iter().map(|&k| (k, 0.3 * (k as f64 - 54.0) + x_in[idx(k)])).collect();
         let ref_read: BTreeMap<u8, f64> = model_read.iter().filter(|(k, _)| *k % 4 < 2).map(|(k, v)| (*k, *v)).collect();
