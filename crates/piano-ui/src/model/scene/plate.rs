@@ -13,9 +13,10 @@
 //! two sections of strings, where the model has them), and past the last;
 //! crossing where they will, each sloping gently down to its bridge and,
 //! past it, down onto the plate; in front of the bar each goes on as a
-//! ridge across the pin block to the plate's front edge, but for the one
-//! past the treble's last string: there the plate's rim runs along the
-//! treble wall instead.
+//! ridge across the pin block to the plate's front edge (the tuning pins
+//! giving way to it, see [`over_pins`]), but for the one past the
+//! treble's last string: there the plate's rim runs along the treble wall
+//! instead.
 //! The bar is an S seen from above, thinner over the strings with
 //! agraffes than over the capo bar's, its top flush with the struts' that
 //! leave it, higher over the bass strings and down in a gentle curve to
@@ -283,21 +284,14 @@ fn bridged(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Mesh {
     (pts, tris, loops)
 }
 
-/// The plate over a grand's strings with their `ends`, in `c`.
-pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds], case_front: f64, c: Color32) {
-    let place = b.place;
-    let at = |x: f64, y: f64, z: f64| place.at(x, y, z);
-    // (Over a built board's bridges, as high as its strings are on them.)
-    let highest = (21..=108u8).map(|m| bridge_z(sb, m)).fold(0.0, f64::max);
-    let (over, low, depth) = if place.vertical { (U_CLEAR.max(highest + 0.01), U_CLEAR.max(highest + 0.01), U_DEPTH) } else { (CLEAR.max(highest + OVER_STRINGS), LOW.max(highest + OVER_STRINGS), DEPTH) };
-    let board = board_outline(sb);
-    // The case's inside, carried forward over the pin block.
+/// The case's inside, carried forward over the pin block to `case_front`:
+/// a grand's whose board's front edge is its case's has the sides carried
+/// straight forward from its corners to the case's front, as the case is
+/// drawn, whether or not the engine's frame goes that far.
+fn case_inside(model: &PianoModel, sb: &SoundboardParams, board: &[(f64, f64)], case_front: f64) -> Vec<(f64, f64)> {
     let case = frame_outline(model, sb);
-    // (A grand's whose board's front edge is its case's: the sides carried
-    // straight forward from its corners to the case's front, as the case
-    // is drawn, whether or not the engine's frame goes that far.)
-    let case = match front_edge(&board, sb) {
-        Some(k) if !place.vertical => {
+    match front_edge(board, sb) {
+        Some(k) if !sb.vertical => {
             let n = board.len();
             let (p, q) = (board[k], board[(k + 1) % n]);
             let mut sides = vec![(case_front, q.1)];
@@ -309,50 +303,190 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
             sides
         }
         _ => case,
-    };
-    let mut walls = case.clone();
-    walls.push(case[0]);
-    // A string's line: its bridge point, direction, speaking length.
-    let line = |m: u8| {
-        let ((ax, ay), (bx, by), _) = ends[(m - 21) as usize];
-        let l = (bx - ax).hypot(by - ay).max(1e-9);
-        ((ax, ay), (bx, by), ((bx - ax) / l, (by - ay) / l), l)
-    };
+    }
+}
 
-    // The struts' lines (start, direction, length, where they start down):
-    // in the gap below a key's unison, from the bar's middle on until
-    // they meet the walls.
-    // Seen from the keyboard: the bass strings with one on their left and
-    // one on their right; the tenor and treble's with one on their left
-    // (under the bass strings crossing them), two among them clear of the
-    // bass strings, a third and two thirds of the way on, and one past
-    // the last.
+/// Key `m`'s strings' line: its agraffe, its bridge point, its direction,
+/// its length between them.
+fn string_line(ends: &[StringEnds], m: u8) -> ((f64, f64), (f64, f64), (f64, f64), f64) {
+    let ((ax, ay), (bx, by), _) = ends[(m - 21) as usize];
+    let l = (bx - ax).hypot(by - ay).max(1e-9);
+    ((ax, ay), (bx, by), ((bx - ax) / l, (by - ay) / l), l)
+}
+
+/// Where the struts stand, seen from the keyboard: the bass strings with
+/// one on their left and one on their right; the tenor and treble's with
+/// one on their left (under the bass strings crossing them), two among
+/// them clear of the bass strings, a third and two thirds of the way on
+/// (or, where the strings stand in sections, `soundboard.string_sections`,
+/// in the gap each leaves below its lowest key), and one past the last.
+/// With the first key whose strings are clear of the bass strings.
+fn strut_places(sb: &SoundboardParams, ends: &[StringEnds]) -> (Vec<Strut>, u8) {
+    let line = |m: u8| string_line(ends, m);
     let main = sb.main_bridge_from.clamp(22, 107);
     let bass_reach = (21..main).map(|m| line(m).1 .1.min(line(m).0 .1)).fold(f64::MAX, f64::min);
     let clear = (main..=108).find(|&m| line(m).0 .1.max(line(m).1 .1) < bass_reach - PAST_BASS).unwrap_or(main);
     let third = |k: u8| clear + ((108 - clear) as u32 * k as u32 / 3) as u8;
+    let mut places = vec![Strut::Beside(21, true), Strut::Beside(main - 1, false), Strut::Beside(main, true)];
+    let breaks: Vec<u8> = (main + 1..=108).filter(|&m| sb.section_gap(m) > 0.0).collect();
+    let among = if breaks.is_empty() { vec![third(1), third(2)] } else { breaks };
+    places.extend(among.into_iter().filter(|&m| m > main && m < 108).map(Strut::Below));
+    places.push(Strut::Beside(108, false));
+    (places, clear)
+}
 
-    // A strut's line: a point on it level with its key's agraffe, its
-    // direction (its key's strings').
-    let strut_line = |place: Strut| {
-        let m = match place {
-            Strut::Beside(m, _) | Strut::Below(m) => m,
-        };
-        let (a, _, u, _) = line(m);
-        // Across (towards the bass, plate y up on a grand).
-        let nrm = (-u.1, u.0);
-        let off = match place {
-            Strut::Below(m) => {
-                let ((px, py), _, _) = ends[(m - 22) as usize];
-                ((px - a.0) * nrm.0 + (py - a.1) * nrm.1) / 2.0
-            }
-            Strut::Beside(m, bass) => {
-                let half = (model.note(m).strings.max(1) - 1) as f64 * unison_gap(model, m) / 2.0 + BESIDE;
-                if bass { half } else { -half }
-            }
-        };
-        ((a.0 + nrm.0 * off, a.1 + nrm.1 * off), u)
+/// A strut's line: a point on it level with its key's agraffe, its
+/// direction (its key's strings').
+fn strut_line(model: &PianoModel, ends: &[StringEnds], place: Strut) -> ((f64, f64), (f64, f64)) {
+    let m = match place {
+        Strut::Beside(m, _) | Strut::Below(m) => m,
     };
+    let (a, _, u, _) = string_line(ends, m);
+    // Across (towards the bass, plate y up on a grand).
+    let nrm = (-u.1, u.0);
+    let off = match place {
+        Strut::Below(m) => {
+            let ((px, py), _, _) = ends[(m - 22) as usize];
+            ((px - a.0) * nrm.0 + (py - a.1) * nrm.1) / 2.0
+        }
+        Strut::Beside(m, bass) => {
+            let half = (model.note(m).strings.max(1) - 1) as f64 * unison_gap(model, m) / 2.0 + BESIDE;
+            if bass { half } else { -half }
+        }
+    };
+    ((a.0 + nrm.0 * off, a.1 + nrm.1 * off), u)
+}
+
+/// A grand's bar's middle seen from above (see [`BAR_BASS`]): its line
+/// from the bass wall to the treble wall (across, along).
+fn bar_middle(model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds], board: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let strike = hammers(model, sb);
+    let (y_lo, y_hi) = board.iter().fold((f64::MAX, f64::MIN), |(a, z), p| (a.min(p.1), z.max(p.1)));
+    let (wall_lo, wall_hi) = (y_lo + WALL, y_hi - WALL);
+    let d0 = BAR_BASS.min(0.5 * (strike.at(ends[0].0 .1) - ends[0].0 .0)).max(BAR_TREBLE);
+    let p0 = (wall_hi, strike.at(wall_hi) - d0);
+    let mut nose: Vec<(f64, f64)> = Vec::new();
+    for m in (21..=108u8).filter(|&m| model.frame.capo(m)) {
+        let (ax, ay) = ends[(m - 21) as usize].0;
+        if ay < nose.last().map_or(wall_hi, |p: &(f64, f64)| p.0) - 1e-4 && ay > wall_lo {
+            nose.push((ay, ax - BAR_W / 2.0 + CAPO_IN));
+        }
+    }
+    // To the capo bar an S (see [`BAR_S`]), along it with the strings'
+    // ends; without one, straight to the treble wall.
+    let (end, m1) = match nose.as_slice() {
+        [] => ((wall_lo, strike.at(wall_lo) - BAR_TREBLE), f64::NAN),
+        [c] => (*c, 0.0),
+        [c, d, ..] => (*c, (d.1 - c.1) / (d.0 - c.0)),
+    };
+    let dy = end.0 - p0.0;
+    let mean = (end.1 - p0.1) / dy;
+    let (m0, m1) = if m1.is_nan() { (mean, mean) } else { (BAR_S * mean, m1) };
+    let n = (-dy / BAR_STEP).ceil().max(2.0) as usize;
+    let mut pts: Vec<(f64, f64)> = (0..n)
+        .map(|k| {
+            let s = k as f64 / n as f64;
+            let (s2, s3) = (s * s, s * s * s);
+            let x = (2.0 * s3 - 3.0 * s2 + 1.0) * p0.1 + (s3 - 2.0 * s2 + s) * dy * m0 + (3.0 * s2 - 2.0 * s3) * end.1 + (s3 - s2) * dy * m1;
+            (p0.0 + dy * s, x)
+        })
+        .collect();
+    pts.push(end);
+    pts.extend(nose.iter().skip(1));
+    if pts[pts.len() - 1].0 > wall_lo + 1e-4 {
+        pts.push((wall_lo, pts[pts.len() - 1].1));
+    }
+    pts
+}
+
+/// The bar's middle along at `y` across, on its line `bar` ([`bar_middle`]).
+fn bar_x_at(bar: &[(f64, f64)], y: f64) -> f64 {
+    let i = bar.windows(2).position(|w| y <= w[0].0 && y >= w[1].0).unwrap_or(if y > bar[0].0 { 0 } else { bar.len() - 2 });
+    let (p, q) = (bar[i], bar[i + 1]);
+    p.1 + (q.1 - p.1) * (p.0 - y) / (p.0 - q.0).max(1e-9)
+}
+
+/// Where a line from `p` along `u` meets the bar's middle `bar`.
+fn meet_bar(bar: &[(f64, f64)], p: (f64, f64), u: (f64, f64)) -> (f64, f64) {
+    let mut t = (bar_x_at(bar, p.1) - p.0) / u.0;
+    for _ in 0..4 {
+        let q = along(p, u, t);
+        t += (bar_x_at(bar, q.1) - q.0) / u.0;
+    }
+    along(p, u, t)
+}
+
+/// A grand's ridges in front of its bar `bar` ([`bar_middle`]), inside
+/// `case`: each strut carried on across the pin block from the bar's
+/// middle on its own line (those either side of the bass's break too, as
+/// on a D: two buttresses, not one; beside the bass's outermost strings
+/// too, as far as the wall lets it), but for the one past the treble's
+/// last string, where the plate's rim runs instead (see [`RIM_GAP`]); the
+/// short one in a gap the bass strings cross.
+fn ridges(model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds], bar: &[(f64, f64)], case: &[(f64, f64)]) -> Vec<Ridge> {
+    let mut walls = case.to_vec();
+    walls.push(case[0]);
+    let (places, clear) = strut_places(sb, ends);
+    places
+        .into_iter()
+        .filter_map(|place| {
+            let m = match place {
+                Strut::Beside(108, false) => return None,
+                Strut::Beside(m, _) | Strut::Below(m) => m,
+            };
+            let (p, u) = strut_line(model, ends, place);
+            let at_bar = meet_bar(bar, p, u);
+            let gap = matches!(place, Strut::Below(m) if sb.section_gap(m) > 0.0);
+            (inside(at_bar, case) && distance(at_bar, &walls) >= WALL + 0.002).then_some((at_bar, u, gap && m < clear))
+        })
+        .collect()
+}
+
+/// What of a grand's plate lies over its pin block, which the tuning pins
+/// keep clear of ([`PIN_PLATE_CLEAR`]): the bar's front edge (across,
+/// along), and the ridges (where each leaves the bar's middle, its
+/// direction away from the keyboard, how far forward it runs at most: to
+/// the plate's front edge, or [`RIDGE_SHORT`]), as wide as [`RIDGE_W`].
+pub(super) struct OverPins {
+    pub bar_front: Vec<(f64, f64)>,
+    pub ridges: Vec<((f64, f64), (f64, f64), f64)>,
+    pub ridge_w: f64,
+}
+
+impl OverPins {
+    /// The bar's front edge along at `y` across.
+    pub fn bar_front_at(&self, y: f64) -> f64 {
+        bar_x_at(&self.bar_front, y)
+    }
+}
+
+pub(super) fn over_pins(model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds]) -> OverPins {
+    let board = board_outline(sb);
+    let bar = bar_middle(model, sb, ends, &board);
+    // (The plate's front edge follows the pins: as far forward as they may go.)
+    let front = ends.iter().map(|e| e.0 .0).fold(f64::MAX, f64::min) - 1.0;
+    let case = case_inside(model, sb, &board, front);
+    let ridges = ridges(model, sb, ends, &bar, &case).into_iter().map(|(s, u, short)| (s, u, if short { RIDGE_SHORT } else { f64::MAX })).collect();
+    OverPins { bar_front: bar.iter().map(|&(y, x)| (y, x - BAR_W / 2.0)).collect(), ridges, ridge_w: RIDGE_W }
+}
+
+/// The plate over a grand's strings with their `ends`, in `c`.
+pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds], case_front: f64, c: Color32) {
+    let place = b.place;
+    let at = |x: f64, y: f64, z: f64| place.at(x, y, z);
+    // (Over a built board's bridges, as high as its strings are on them.)
+    let highest = (21..=108u8).map(|m| bridge_z(sb, m)).fold(0.0, f64::max);
+    let (over, low, depth) = if place.vertical { (U_CLEAR.max(highest + 0.01), U_CLEAR.max(highest + 0.01), U_DEPTH) } else { (CLEAR.max(highest + OVER_STRINGS), LOW.max(highest + OVER_STRINGS), DEPTH) };
+    let board = board_outline(sb);
+    let case = case_inside(model, sb, &board, case_front);
+    let mut walls = case.clone();
+    walls.push(case[0]);
+    let line = |m: u8| string_line(ends, m);
+
+    // The struts (see [`strut_places`]).
+    let main = sb.main_bridge_from.clamp(22, 107);
+    let (places, clear) = strut_places(sb, ends);
+    let strut_line = |place: Strut| strut_line(model, ends, place);
     // The dampers' heads, lifted (where, across, along, top; their
     // strings' direction; their key); those a strut from `start` along `u`
     // for `reach` passes over: the height its underside clears them all
@@ -367,8 +501,7 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
     };
     let to_bridge = |start: (f64, f64), u: (f64, f64), m: u8| (line(m).1 .0 - start.0) * u.0 + (line(m).1 .1 - start.1) * u.1;
 
-    // A grand's bar across the front (see [`BAR_BASS`]): its middle's line
-    // from the bass wall to the treble wall (across, along).
+    // A grand's bar across the front: its middle's line (see [`bar_middle`]).
     let grand = !place.vertical;
     let strike = hammers(model, sb);
     let hx = strike.x;
@@ -376,58 +509,9 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
     let (wall_lo, wall_hi) = (y_lo + WALL, y_hi - WALL);
     let capo: Vec<u8> = (21..=108u8).filter(|&m| model.frame.capo(m)).collect();
     let under = |m: u8| ends[(m - 21) as usize].2 + BAR_OVER;
-    let bar_xy: Vec<(f64, f64)> = if grand {
-        let d0 = BAR_BASS.min(0.5 * (strike.at(ends[0].0 .1) - ends[0].0 .0)).max(BAR_TREBLE);
-        let p0 = (wall_hi, strike.at(wall_hi) - d0);
-        let mut nose: Vec<(f64, f64)> = Vec::new();
-        for &m in &capo {
-            let (ax, ay) = ends[(m - 21) as usize].0;
-            if ay < nose.last().map_or(wall_hi, |p: &(f64, f64)| p.0) - 1e-4 && ay > wall_lo {
-                nose.push((ay, ax - BAR_W / 2.0 + CAPO_IN));
-            }
-        }
-        // To the capo bar an S (see [`BAR_S`]), along it with the strings'
-        // ends; without one, straight to the treble wall.
-        let (end, m1) = match nose.as_slice() {
-            [] => ((wall_lo, strike.at(wall_lo) - BAR_TREBLE), f64::NAN),
-            [c] => (*c, 0.0),
-            [c, d, ..] => (*c, (d.1 - c.1) / (d.0 - c.0)),
-        };
-        let dy = end.0 - p0.0;
-        let mean = (end.1 - p0.1) / dy;
-        let (m0, m1) = if m1.is_nan() { (mean, mean) } else { (BAR_S * mean, m1) };
-        let n = (-dy / BAR_STEP).ceil().max(2.0) as usize;
-        let mut pts: Vec<(f64, f64)> = (0..n)
-            .map(|k| {
-                let s = k as f64 / n as f64;
-                let (s2, s3) = (s * s, s * s * s);
-                let x = (2.0 * s3 - 3.0 * s2 + 1.0) * p0.1 + (s3 - 2.0 * s2 + s) * dy * m0 + (3.0 * s2 - 2.0 * s3) * end.1 + (s3 - s2) * dy * m1;
-                (p0.0 + dy * s, x)
-            })
-            .collect();
-        pts.push(end);
-        pts.extend(nose.iter().skip(1));
-        if pts[pts.len() - 1].0 > wall_lo + 1e-4 {
-            pts.push((wall_lo, pts[pts.len() - 1].1));
-        }
-        pts
-    } else {
-        Vec::new()
-    };
-    let x_at = |y: f64| {
-        let i = bar_xy.windows(2).position(|w| y <= w[0].0 && y >= w[1].0).unwrap_or(if y > bar_xy[0].0 { 0 } else { bar_xy.len() - 2 });
-        let (p, q) = (bar_xy[i], bar_xy[i + 1]);
-        p.1 + (q.1 - p.1) * (p.0 - y) / (p.0 - q.0).max(1e-9)
-    };
+    let bar_xy: Vec<(f64, f64)> = if grand { bar_middle(model, sb, ends, &board) } else { Vec::new() };
     // Where a line from `p` along `u` meets the bar.
-    let meet = |p: (f64, f64), u: (f64, f64)| {
-        let mut t = (x_at(p.1) - p.0) / u.0;
-        for _ in 0..4 {
-            let q = along(p, u, t);
-            t += (x_at(q.1) - q.0) / u.0;
-        }
-        along(p, u, t)
-    };
+    let meet = |p: (f64, f64), u: (f64, f64)| meet_bar(&bar_xy, p, u);
 
     // The bass's break (see [`NODE_PAST`]): one stem from the bar, between
     // the two sections' strings (their bisector) and their dampers, to a
@@ -521,16 +605,9 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
         (p.1 + (q.1 - p.1) * f, p.2 + (q.2 - p.2) * f, p.3 + (q.3 - p.3) * f)
     };
     let bar_x = |y: f64| bar_at(y).0;
-    let mut places = vec![Strut::Beside(21, true), Strut::Beside(main - 1, false), Strut::Beside(main, true)];
-    // (Where the strings stand in sections, `soundboard.string_sections`,
-    // in the gap each leaves below its lowest key.)
-    let breaks: Vec<u8> = (main + 1..=108).filter(|&m| sb.section_gap(m) > 0.0).collect();
-    let among = if breaks.is_empty() { vec![third(1), third(2)] } else { breaks };
-    places.extend(among.into_iter().filter(|&m| m > main && m < 108).map(Strut::Below));
-    places.push(Strut::Beside(108, false));
     // (A grand's: in front of the bar, each carried on across the pin block
-    // as a ridge.)
-    let mut ridges: Vec<Ridge> = Vec::new();
+    // as a ridge, see [`ridges`].)
+    let ridges = if grand { ridges(model, sb, ends, &bar_xy, &case) } else { Vec::new() };
     let struts: Vec<_> = places
         .into_iter()
         .filter_map(|place| {
@@ -581,15 +658,6 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
                 None if grand => bar_at(start.1).1 - depth,
                 None => over,
             };
-            // (Those from the node too, in front of the bar on their own
-            // strings' line, as on a D: two buttresses, not one.)
-            // (Beside the bass's outermost strings too: on the strut's line,
-            // along the strings, as far as the wall lets it. Past the
-            // treble's last, the plate's rim instead: see [`RIM_GAP`].)
-            let last = matches!(place, Strut::Beside(108, false));
-            if grand && !last && inside(at_bar, &case) && distance(at_bar, &walls) >= WALL + 0.002 {
-                ridges.push((at_bar, u, gap && m < clear));
-            }
             if gap && m < clear {
                 return None;
             }
