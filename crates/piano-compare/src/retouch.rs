@@ -118,18 +118,18 @@ impl Table {
     fn step(self) -> f64 {
         match self {
             Table::Voicing => 0.3,
-            Table::Strike => 0.03,
+            Table::Strike => 0.5,
             Table::Blow => 0.1,
             Table::Unison => 0.5,
         }
     }
 
-    /// A technician's plausible range at a key ([`piano_params::KEY_TABLES`]);
-    /// the strike point moves ±0.05 below C7, where a hammer's place on its
-    /// shank and the strike line leave little room (docs/technician.md).
-    pub fn bounds(self, midi: u8) -> (f64, f64) {
+    /// A technician's plausible range at a key ([`piano_params::KEY_TABLES`]),
+    /// the same on every key: the strike point is in millimetres, which a
+    /// hammer's place on its shank is set by (docs/technician.md).
+    pub fn bounds(self, _midi: u8) -> (f64, f64) {
         let k = self.meta();
-        if self == Table::Strike && midi < 97 { (-0.05, 0.05) } else { (k.min, k.max) }
+        (k.min, k.max)
     }
 
     fn half(self, midi: u8) -> f64 {
@@ -1510,10 +1510,10 @@ mod tests {
         // Beyond the last fitted key: its value, within the bounds.
         let mut f = [false; N];
         f[40] = true;
-        v[Table::Strike as usize][40] = 0.2;
+        v[Table::Strike as usize][40] = 2.5;
         fill_gaps(&mut v, &f, &Table::ALL);
-        assert_eq!(v[Table::Strike as usize][0], 51.0 * QUANTUM);
-        assert_eq!(v[Table::Strike as usize][87], 0.150390625 - QUANTUM);
+        assert_eq!(v[Table::Strike as usize][0], 2.0);
+        assert_eq!(v[Table::Strike as usize][87], 2.0);
     }
 
     #[test]
@@ -1935,9 +1935,9 @@ mod tests {
     }
 
     #[test]
-    fn strike_is_held_closer_below_the_top_octave() {
-        assert_eq!(Table::Strike.bounds(96), (-0.05, 0.05));
-        assert_eq!(Table::Strike.bounds(97), (-0.15, 0.15));
+    fn strike_moves_by_millimetres_on_every_key() {
+        assert_eq!(Table::Strike.bounds(60), (-2.0, 2.0));
+        assert_eq!(Table::Strike.bounds(108), (-2.0, 2.0));
         assert_eq!(Table::Voicing.bounds(60), (-0.5, 1.0));
         assert_eq!(Table::Unison.bounds(60), (-1.0, 2.0));
     }

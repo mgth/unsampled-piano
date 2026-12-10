@@ -1692,7 +1692,8 @@ impl<'de> serde::Deserialize<'de> for KeyTable {
 
 /// What a piano technician sets key by key so that the instrument is even:
 /// each table is a deviation from the law of the whole keyboard, 0 being the
-/// law itself, +0.1 ten per cent more.
+/// law itself. Voicing, unison and blow are relative, +0.1 ten per cent more;
+/// the strike point is in millimetres, as a hammer is moved on its shank.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
 pub struct Technician {
@@ -1703,8 +1704,9 @@ pub struct Technician {
     /// × (1 + v), never under the law's least spread: −1 is the closest
     /// unison.
     pub unison: KeyTable,
-    /// Where the hammer meets the strings, the strike point's share of the
-    /// length × (1 + v): the hammer's place on its shank and the strike line.
+    /// Where the hammer meets the strings: v millimetres added to the law's
+    /// strike point, further from the agraffe when v > 0 (the hammer's place
+    /// on its shank), never nearer the agraffe than half the felt's contact.
     pub strike: KeyTable,
     /// The hammer's speed for a given blow on the key × (1 + v): let-off,
     /// blow distance and the key's friction, the action's regulation.
@@ -1724,9 +1726,10 @@ impl Technician {
         self.unison.factor(note, 0.0)
     }
 
-    /// The strike point at `note`, relative to the law's.
-    pub fn strike_point(&self, note: u8) -> f64 {
-        self.strike.factor(note, 0.5)
+    /// How far this key's hammer is moved from the law's strike point (m),
+    /// further from the agraffe when positive.
+    pub fn strike_shift(&self, note: u8) -> f64 {
+        1e-3 * self.strike.at(note)
     }
 
     /// The hammer's speed at `note`, relative to the law's.
@@ -2122,8 +2125,16 @@ impl PianoModel {
         let strike_pos = if self.strike_ratio_spread != 0.0 { strike_law + self.strike_ratio_spread * key_offset(note) } else { strike_law };
         // The technician's hand on this key: 0 leaves every law as it is.
         let tech = &self.technician;
-        let strike_pos = if tech.strike.at(note) != 0.0 { strike_pos * tech.strike_point(note) } else { strike_pos };
         let contact_width = (0.008 - 0.004 * (m - 21.0) / 87.0) * self.contact_width_scale;
+        // A hammer moved on its shank, by millimetres: never so near the
+        // agraffe that its felt would reach past the speaking length (nor
+        // lifted by that floor where the law is already nearer).
+        let strike_pos = if tech.strike.at(note) != 0.0 {
+            let floor = (0.5 * contact_width / length).min(strike_pos);
+            (strike_pos + tech.strike_shift(note) / length).max(floor)
+        } else {
+            strike_pos
+        };
         let mut hammer = hammer_stulov(note);
         hammer.mass_kg *= self.hammer_mass_scale + self.hammer_mass_slope * (m - 60.0);
         if self.shank_share > 0.0 && self.shank_freq > 0.0 {
@@ -2443,14 +2454,14 @@ mod tests {
         assert_eq!(m.technician, Technician::NONE);
         m.technician.voicing.set(69, 0.2);
         m.technician.unison.set(69, -0.5);
-        m.technician.strike.set(69, 0.05);
+        m.technician.strike.set(69, 1.5);
         m.technician.blow.set(69, 0.1);
         for note in [21u8, 68, 70, 108] {
             assert_eq!(format!("{:?}", m.note(note)), format!("{:?}", law.note(note)), "key {note} keeps the law");
         }
         let (a, b) = (m.note(69), law.note(69));
         assert!((a.hammer.q0 / b.hammer.q0 - 1.2).abs() < 1e-6);
-        assert!((a.strike_pos / b.strike_pos - 1.05).abs() < 1e-6);
+        assert!(((a.strike_pos - b.strike_pos) * a.length - 1.5e-3).abs() < 1e-9);
         for (x, y) in a.detune.iter().zip(&b.detune) {
             assert!((x - 0.5 * y).abs() < 1e-9);
         }
@@ -2461,6 +2472,10 @@ mod tests {
         m.technician.unison.set(69, -3.0);
         let closest = m.note(69).detune;
         assert!(m.note(69).hammer.q0 > 0.0 && closest[2] - closest[0] > 0.0 && closest[2] - closest[0] < b.detune[2] - b.detune[0]);
+        // A hammer moved past the agraffe stops where its felt meets the string's end.
+        m.technician.strike.set(69, -1000.0);
+        let near = m.note(69);
+        assert!((near.strike_pos * near.length - 0.5 * near.contact_width).abs() < 1e-12);
         // One speed for the render and for the diagnostics.
         m.technician.blow.set(69, 0.15);
         assert!((m.hammer_speed(69, 80) / law.hammer_speed(69, 80) - 1.15).abs() < 1e-6);

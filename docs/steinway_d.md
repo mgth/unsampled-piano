@@ -104,7 +104,7 @@ The bass bridge is where the model already puts it (its A0 end at 0.867, 0.753; 
 | `soundboard.rib_spacing` | 0 (off) | 0 (off) | the fitted plate's stiffness lines, 0.11 until 2026-11-02; the ribs are now in `soundboard.structure` |
 | `rim.thickness` | 0.075 | 0.083 | Steinway |
 | `strike_ratio` | 0.12 | 0.12 | C♯5 |
-| `strike_ratio_top` | 0.05 | 0.05 | 1/14 at C8, inside a real grand's 1/12 to 1/17 (Conklin); RT-425's 0.12 up to B7 is a rule, and cost the top octave its fundamentals (docs/steinway_d_gaps.md; 0 until 2026-11-14) |
+| `strike_ratio_top` | 0.05 | 0.0625 | 1/17 at C8, the near end of a real grand's 1/12 to 1/17 (Conklin; the D's own line is not known); RT-425's 0.12 up to B7 is a rule, and cost the top octave its fundamentals (docs/steinway_d_gaps.md; 0 until 2026-11-14, 0.05 until 2026-11-24, 0.08 until 2026-12-10, docs/compare_search.md) |
 | `hammer_mass_slope` | 0 | 0.00078, with `hammer_mass_scale` 1.053 | RT-425 against Stulov, 1.02 at C1 to 1.07 at C7 |
 | `p_bass`, `hardness_slope_bass` | 0, 0.02 | −1.0, 0.0378 | the bass's mf attack at 4–8 kHz against eight real grands (docs/felt_law.md, 2026-11-15) |
 | `hardness_slope`, `hardness_slope_top` | 0, 0.15 | −0.05, 0.085 | a softer felt above C4: the treble's mf attack against the real grands (docs/felt_law.md) |
