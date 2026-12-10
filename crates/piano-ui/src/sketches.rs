@@ -646,7 +646,7 @@ pub fn string(ui: &mut Ui, model: &PianoModel, lit: &[Part], path: &str, selecte
     let d = &model.damper;
     if *key <= d.highest_note {
         // Where the engine puts it (`behind_strike` behind the hammer).
-        let place = d.place_of(*key, n.strike_pos, n.length);
+        let place = d.place_of(*key, n.strike_hung, n.length);
         let xd = AGRAFFE_X + place as f32 * len_px;
         let w = (d.pad(*key) / n.length) as f32 * len_px;
         let w = w.max(3.0);

@@ -378,7 +378,12 @@ const HELP: &[(&str, &str, &str)] = &[
     (
         "strike_ratio_top",
         "How much nearer the end of the string the hammers strike at the very top of the keyboard.",
-        "Share of the length taken off `strike_ratio` at C8, linearly from C6.",
+        "Share of the length taken off `strike_ratio` at C8, linearly from C6. A real grand's \
+         C8 hammer is set between 1/12 and 1/17 of the speaking length for the fullest tone \
+         (Conklin): `strike_ratio` less 1/12 to `strike_ratio` less 1/17, with 0.1215 from \
+         0.0382 to 0.0626. The hammers' spread and the technician's table move the C8 actually \
+         played from that law, and it too must stay within the range (the parameter search \
+         checks both). Beyond that the felt, some 4 mm wide at the top, comes to the capo bar.",
     ),
     (
         "hammer_mass_slope",
@@ -1084,13 +1089,23 @@ const HELP: &[(&str, &str, &str)] = &[
     ),
     (
         "technician.strike",
-        "Where this key's hammer meets its strings beside the law. A technician moves a hammer \
-         along its shank and trims the strike line by a millimetre or two, most of all in the \
-         top octaves, where it decides how much sound the note gives. 0 is the law, +0.02 a \
-         strike point 2 % further from the agraffe.",
-        "The strike point's share of the speaking length × (1 + v), after `strike_ratio` and its \
-         spread. A millimetre is 0.4 % of that share at C4 and 9 % at C8: ±0.05 covers what is \
-         done below C7, ±0.15 the last octave.",
+        "Where this key's hammer meets its strings beside the law, in millimetres: + further \
+         from the agraffe, − nearer. A technician sets the strike line of the whole action by \
+         sliding it in or out while listening to the top notes; key by key, the hammers are \
+         placed on their shanks when they are hung, by ear in the top octaves, to a millimetre \
+         or so. In the middle and the bass a key's place is not voiced, it is how its hammer \
+         was hung. In the treble it decides how full the note sounds. 0 is the law.",
+        "The law's strike point (`strike_ratio` with its top and spread, times the speaking \
+         length) plus v mm, never so near the agraffe that the felt would reach past the end \
+         of any of the key's strings (half the contact width, the unison's own strike offsets \
+         counted). Only the hammer moves: its damper and its strings stay where the hammers \
+         hang. A millimetre is about 1 % of that distance at \
+         C4, 5 % at C6, 12 % at C7 and a third of it at C8. ±2 mm is a technician's range, \
+         an estimate from practice, not a measured spread; a real grand's hammers read \
+         0.5–2 mm about their line in the bass (`strike_ratio_spread`). In the middle it acts \
+         as a comb on the partials near the node (the 8th at 1/8); in the treble it changes the \
+         contact itself, the wave returning from the agraffe while the felt is still on the \
+         string, so a note answers unevenly and differently at each velocity.",
     ),
     (
         "technician.blow",

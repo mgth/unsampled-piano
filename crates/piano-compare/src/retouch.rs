@@ -63,7 +63,7 @@ const NM: usize = MEASURES.len();
 /// loses (a line fallen under its noise) counts as this far.
 const CLIP: f64 = 4.0;
 /// Half-width of the running median of the trend, keys.
-const SPAN: usize = 5;
+pub(crate) const SPAN: usize = 5;
 /// A key is fitted when it has this many residuals over its layers and
 /// measures.
 const MIN_ROWS: usize = 6;
@@ -118,18 +118,18 @@ impl Table {
     fn step(self) -> f64 {
         match self {
             Table::Voicing => 0.3,
-            Table::Strike => 0.03,
+            Table::Strike => 0.5,
             Table::Blow => 0.1,
             Table::Unison => 0.5,
         }
     }
 
-    /// A technician's plausible range at a key ([`piano_params::KEY_TABLES`]);
-    /// the strike point moves ±0.05 below C7, where a hammer's place on its
-    /// shank and the strike line leave little room (docs/technician.md).
-    pub fn bounds(self, midi: u8) -> (f64, f64) {
+    /// A technician's plausible range at a key ([`piano_params::KEY_TABLES`]),
+    /// the same on every key: the strike point is in millimetres, which a
+    /// hammer's place on its shank is set by (docs/technician.md).
+    pub fn bounds(self, _midi: u8) -> (f64, f64) {
         let k = self.meta();
-        if self == Table::Strike && midi < 97 { (-0.05, 0.05) } else { (k.min, k.max) }
+        (k.min, k.max)
     }
 
     fn half(self, midi: u8) -> f64 {
@@ -174,7 +174,7 @@ impl Target {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Target::Match => "match",
             Target::Even => "even",
@@ -211,7 +211,7 @@ fn midi(i: usize) -> u8 {
     LOW + i as u8
 }
 
-fn quantise(v: f64) -> f64 {
+pub(crate) fn quantise(v: f64) -> f64 {
     (v / QUANTUM).round() * QUANTUM
 }
 
@@ -235,7 +235,7 @@ fn unscaled(m: usize, v: f64) -> f64 {
     if d.log { 10f64.powf(v * d.floor) } else { v * d.floor }
 }
 
-fn median(mut v: Vec<f64>) -> Option<f64> {
+pub(crate) fn median(mut v: Vec<f64>) -> Option<f64> {
     if v.is_empty() {
         return None;
     }
@@ -757,7 +757,7 @@ fn rms(v: &[f64]) -> f64 {
 }
 
 /// (key, layer) pairs.
-type Keys = HashSet<(u8, u8)>;
+pub(crate) type Keys = HashSet<(u8, u8)>;
 
 /// The reference's layers to fit: those asked (or mf and ff), that it
 /// recorded; its recordings at them, all of them (each layer's trend is read
@@ -766,19 +766,24 @@ type Keys = HashSet<(u8, u8)>;
 /// Splendid's pp and mf are the same files), which give no row in the cost:
 /// a note counts once. A layer left with no row of its own is not fitted
 /// (nor rendered).
-fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, Results, Keys), String> {
+/// `pass` names the run in its messages ("retouch", "strike"), its option
+/// `--<pass>-layers`. A layer asked twice is counted once.
+pub(crate) fn choose_layers(reference: Option<&Results>, asked: &[u8], pass: &str) -> Result<(Vec<u8>, Results, Keys), String> {
     let lname = |l: u8| LAYERS.iter().find(|x| x.0 == l).map_or("?", |x| x.1);
+    let mut asked = asked.to_vec();
+    asked.sort();
+    asked.dedup();
     let Some(r) = reference else {
-        return Ok((if asked.is_empty() { vec![8, 13] } else { asked.to_vec() }, Results::new(), HashSet::new()));
+        return Ok((if asked.is_empty() { vec![8, 13] } else { asked }, Results::new(), HashSet::new()));
     };
     let has = |l: u8| r.keys().any(|k| k.1 == l);
     let mut layers: Vec<u8> = if asked.is_empty() {
         [8u8, 13].into_iter().filter(|&l| has(l)).collect()
     } else {
         if let Some(&l) = asked.iter().find(|&&l| !has(l)) {
-            return Err(format!("--retouch-layers: the reference has no {} layer", lname(l)));
+            return Err(format!("--{pass}-layers: the reference has no {} layer", lname(l)));
         }
-        asked.to_vec()
+        asked
     };
     layers.sort();
     layers.dedup();
@@ -794,7 +799,7 @@ fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, 
         }
         if let Some(&(_, o)) = dropped.first() {
             eprintln!(
-                "retouch: the reference's {} and {} are the same recording at {} key{}: counted once there, as {}",
+                "{pass}: the reference's {} and {} are the same recording at {} key{}: counted once there, as {}",
                 lname(l),
                 lname(o),
                 dropped.len(),
@@ -1029,11 +1034,11 @@ pub fn with_section(text: &str, section: &str) -> String {
 }
 
 /// The files of a run, in its output folder.
-struct Outputs {
-    fragment: PathBuf,
-    preset: PathBuf,
-    report_json: PathBuf,
-    report_md: PathBuf,
+pub(crate) struct Outputs {
+    pub fragment: PathBuf,
+    pub preset: PathBuf,
+    pub report_json: PathBuf,
+    pub report_md: PathBuf,
     isolation: PathBuf,
 }
 
@@ -1045,7 +1050,7 @@ pub const RETOUCHED: &str = "retouched.toml";
 impl Outputs {
     /// Creates the folder; refuses one where a file would overwrite the
     /// input preset.
-    fn new(out: &Path, input: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn new(out: &Path, input: Option<&Path>, option: &str) -> Result<Self, String> {
         std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
         let dir = out.canonicalize().map_err(|e| format!("{}: {e}", out.display()))?;
         let o = Self {
@@ -1059,7 +1064,7 @@ impl Outputs {
             let p = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
             for f in [&o.fragment, &o.preset, &o.report_json, &o.report_md, &o.isolation] {
                 if *f == p || f.canonicalize().is_ok_and(|g| g == p) || same_file(f, &p) {
-                    return Err(format!("--retouch-out: {} would overwrite the input preset; choose another folder", f.display()));
+                    return Err(format!("{option}: {} would overwrite the input preset; choose another folder", f.display()));
                 }
             }
         }
@@ -1086,7 +1091,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// over it: an existing file is never truncated in place, so a file another
 /// path links to (the input preset through a hard link) keeps its text. All
 /// are written before any is renamed; on a failure the temporaries go.
-fn write_all(files: &[(&Path, &[u8])]) -> Result<(), String> {
+pub(crate) fn write_all(files: &[(&Path, &[u8])]) -> Result<(), String> {
     let tmp = |p: &Path| {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("out");
         p.with_file_name(format!(".{name}.{}.part", std::process::id()))
@@ -1113,7 +1118,7 @@ fn write_all(files: &[(&Path, &[u8])]) -> Result<(), String> {
 
 /// The paths where two models differ, as their presets would write them
 /// (at most `max`).
-fn differences(a: &PianoModel, b: &PianoModel, max: usize) -> Vec<String> {
+pub(crate) fn differences(a: &PianoModel, b: &PianoModel, max: usize) -> Vec<String> {
     fn walk(a: &toml::Value, b: &toml::Value, path: &str, out: &mut Vec<String>) {
         match (a, b) {
             (toml::Value::Table(x), toml::Value::Table(y)) => {
@@ -1146,7 +1151,7 @@ fn differences(a: &PianoModel, b: &PianoModel, max: usize) -> Vec<String> {
 /// checked: read back as a preset and `replay`ed (the bench's listening laid
 /// over it), it must be `expected`, the model the search ended on, in every
 /// parameter.
-fn export(text: &str, section: &str, replay: impl Fn(PianoModel) -> Result<PianoModel, String>, expected: &PianoModel) -> Result<String, String> {
+pub(crate) fn export(text: &str, section: &str, replay: impl Fn(PianoModel) -> Result<PianoModel, String>, expected: &PianoModel) -> Result<String, String> {
     let full = with_section(text, section);
     let back: PianoModel = toml::from_str(&full).map_err(|e| format!("the retouched preset does not load: {e}"))?;
     let back = replay(back)?;
@@ -1228,7 +1233,7 @@ pub fn run(
     low_priority(true);
     // Before any render: where the files go, and the input's text, read once
     // (the default instrument written whole, as a preset of it would be).
-    let files = Outputs::new(&opts.out, preset)?;
+    let files = Outputs::new(&opts.out, preset, "--retouch-out")?;
     let text = match preset {
         Some(p) => std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?,
         None => piano_host::preset_toml(&PianoModel::default()),
@@ -1252,7 +1257,7 @@ pub fn run(
         cache.lock().unwrap().save();
         Some(r)
     };
-    let (layers, recorded, shared) = choose_layers(reference.as_ref(), &opts.layers)?;
+    let (layers, recorded, shared) = choose_layers(reference.as_ref(), &opts.layers, "retouch")?;
     let lnames: Vec<&str> = layers.iter().filter_map(|&l| LAYERS.iter().find(|x| x.0 == l).map(|x| x.1)).collect();
     let ref_meas: Meas = recorded.iter().map(|(k, a)| (*k, scaled(a))).collect();
     let mut x: Values = [[0.0; N]; 4];
@@ -1284,8 +1289,22 @@ pub fn run(
     let mut search = Search { bench, obj, tables: opts.tables.clone(), smooth: opts.smooth, fitted, undamped: free };
     let mut meas = base.clone();
     let mut log = Vec::new();
-    let steps: [(&str, bool); 3] = [("voicing, strike, blow (1)", true), ("unison", false), ("voicing, strike, blow (2)", true)];
-    for (n, (label, linear)) in steps.into_iter().enumerate() {
+    // The rounds of the tables asked for, the linear ones labelled by the
+    // tables they fit: a round with none of its tables is not run.
+    let linear: Vec<&str> = opts.tables.iter().filter(|&&t| t != Table::Unison).map(|t| t.name()).collect();
+    let unison = opts.tables.contains(&Table::Unison);
+    let mut steps: Vec<(String, bool)> = Vec::new();
+    if !linear.is_empty() {
+        steps.push((format!("{} (1)", linear.join(", ")), true));
+    }
+    if unison {
+        steps.push(("unison".into(), false));
+    }
+    if !linear.is_empty() {
+        steps.push((format!("{} (2)", linear.join(", ")), true));
+    }
+    for (n, (label, linear)) in steps.iter().enumerate() {
+        let (label, linear) = (label.as_str(), *linear);
         let (nx, nm, kept) = if linear { search.linear_round(&x, &meas, label, n == 0) } else { search.unison_round(&x, &meas, label) };
         x = nx;
         meas = nm;
@@ -1510,10 +1529,10 @@ mod tests {
         // Beyond the last fitted key: its value, within the bounds.
         let mut f = [false; N];
         f[40] = true;
-        v[Table::Strike as usize][40] = 0.2;
+        v[Table::Strike as usize][40] = 2.5;
         fill_gaps(&mut v, &f, &Table::ALL);
-        assert_eq!(v[Table::Strike as usize][0], 51.0 * QUANTUM);
-        assert_eq!(v[Table::Strike as usize][87], 0.150390625 - QUANTUM);
+        assert_eq!(v[Table::Strike as usize][0], 2.0);
+        assert_eq!(v[Table::Strike as usize][87], 2.0);
     }
 
     #[test]
@@ -1633,14 +1652,14 @@ mod tests {
             r.insert((k, 8), recording(k as f64));
             r.insert((k, 13), recording(1.0));
         }
-        assert_eq!(choose_layers(Some(&r), &[]).unwrap().0, vec![8, 13]);
-        let (layers, kept, shared) = choose_layers(Some(&r), &[4, 8, 13]).unwrap();
+        assert_eq!(choose_layers(Some(&r), &[], "retouch").unwrap().0, vec![8, 13]);
+        let (layers, kept, shared) = choose_layers(Some(&r), &[4, 8, 13], "retouch").unwrap();
         assert_eq!(layers, vec![8, 13]);
         assert!(!kept.keys().any(|k| k.1 == 4));
         assert!(shared.contains(&(40, 4)) && shared.contains(&(60, 4)));
-        assert!(choose_layers(Some(&r), &[4]).is_ok());
+        assert!(choose_layers(Some(&r), &[4], "retouch").is_ok());
         r.retain(|k, _| k.1 != 13);
-        assert_eq!(choose_layers(Some(&r), &[]).unwrap().0, vec![8]);
+        assert_eq!(choose_layers(Some(&r), &[], "retouch").unwrap().0, vec![8]);
     }
 
     #[test]
@@ -1652,7 +1671,7 @@ mod tests {
         r.insert((61, 8), recording(6.0));
         r.insert((60, 13), recording(5.0));
         r.insert((62, 13), recording(7.0));
-        let (layers, kept, shared) = choose_layers(Some(&r), &[]).unwrap();
+        let (layers, kept, shared) = choose_layers(Some(&r), &[], "retouch").unwrap();
         assert_eq!(layers, vec![8, 13]);
         assert_eq!(kept.len(), 4);
         assert_eq!(shared, HashSet::from([(60, 8)]));
@@ -1672,7 +1691,7 @@ mod tests {
         r.insert((62, 13), recording(5.0));
         let model: Meas = (LOW..=HIGH).flat_map(|k| [8u8, 13].map(|l| ((k, l), [Some(1.0); NM]))).collect();
         let objective = |asked: &[u8]| {
-            let (layers, rec, shared) = choose_layers(Some(&r), asked).unwrap();
+            let (layers, rec, shared) = choose_layers(Some(&r), asked, "retouch").unwrap();
             let reference: Meas = rec.iter().map(|(k, a)| (*k, scaled(a))).collect();
             (layers.clone(), Objective::new(Target::Match, &model, &reference, &layers, &shared))
         };
@@ -1829,13 +1848,13 @@ mod tests {
         let d = scratch("paths");
         let input = d.join(FRAGMENT);
         std::fs::write(&input, "[tuning]\na4 = 442.0\n").unwrap();
-        assert!(Outputs::new(&d, Some(&input)).is_err());
+        assert!(Outputs::new(&d, Some(&input), "--retouch-out").is_err());
         let input2 = d.join(RETOUCHED);
         std::fs::write(&input2, "").unwrap();
-        assert!(Outputs::new(&d.join("."), Some(&input2)).is_err());
+        assert!(Outputs::new(&d.join("."), Some(&input2), "--retouch-out").is_err());
         // Elsewhere, any name: two files that never share one.
         let out = d.join("out");
-        let o = Outputs::new(&out, Some(&input)).unwrap();
+        let o = Outputs::new(&out, Some(&input), "--retouch-out").unwrap();
         assert_ne!(o.fragment, o.preset);
         assert_eq!(std::fs::read_to_string(&input).unwrap(), "[tuning]\na4 = 442.0\n");
         std::fs::remove_dir_all(&d).unwrap();
@@ -1852,7 +1871,7 @@ mod tests {
         let out = d.join("out");
         std::fs::create_dir_all(&out).unwrap();
         std::fs::hard_link(&input, out.join(FRAGMENT)).unwrap();
-        let err = Outputs::new(&out, Some(&input)).err().expect("refused");
+        let err = Outputs::new(&out, Some(&input), "--retouch-out").err().expect("refused");
         assert!(err.contains("overwrite the input"), "{err}");
         assert_eq!(std::fs::read_to_string(&input).unwrap(), "[tuning]\na4 = 442.0\n");
         // Writing over a file that a third path links to: replaced as a
@@ -1935,9 +1954,9 @@ mod tests {
     }
 
     #[test]
-    fn strike_is_held_closer_below_the_top_octave() {
-        assert_eq!(Table::Strike.bounds(96), (-0.05, 0.05));
-        assert_eq!(Table::Strike.bounds(97), (-0.15, 0.15));
+    fn strike_moves_by_millimetres_on_every_key() {
+        assert_eq!(Table::Strike.bounds(60), (-2.0, 2.0));
+        assert_eq!(Table::Strike.bounds(108), (-2.0, 2.0));
         assert_eq!(Table::Voicing.bounds(60), (-0.5, 1.0));
         assert_eq!(Table::Unison.bounds(60), (-1.0, 2.0));
     }

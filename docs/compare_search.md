@@ -22,6 +22,8 @@ A step is kept in either of two cases:
 
 Each of the 66 parameters is tried up, then down, with up to three steps in a direction that keeps improving. Passes repeat until one keeps nothing. The steps are then halved, and the search stops when a pass at half steps keeps nothing.
 
+No trial leaves C8's hammer outside a real grand's 1/12 to 1/17 of its string (Conklin, docs/steinway_d_gaps.md), on the law alone nor where it strikes as played (the law, the hammers' hanging spread, the `[technician]` table and the felt's clearance of the capo bar): the comparison tool tells both (`--c8-strike`). A start outside that range stops the search: it is the preset's to fix first.
+
 The first run took 794 trials over six passes. They kept 8, 5, 1, 0, 1 and 0 steps.
 
 | Parameter | Before | After |
@@ -135,7 +137,7 @@ The search ended on `polarization.detune_cents` 0, outside the parameter's range
 | Top | 69 | 70 | 51 |
 | Bench of the real grands (docs/bench.md) | 1.47 | 1.59 | 1.30 |
 
-Most of the gain is not the move's: the partial lines' measures (versions 8 and 9) had never been searched, and `b2_top` back near 2.0e-7 takes most of them (Lines 1.2–2.5 kHz late 52 off to 19, 2.5–4 kHz at 0.6–1.2 s 76 to 36, at 1.2–2.2 s 80 to 46, 4–7 kHz at 0.6–1.2 s 54 to 35). The top's spectral tilt comes within range with the hammers nearer 1/12 of the string (21 off to 8). Worse: the sustain's brightness (20 off to 27), the release drop at 150–600 Hz (13 to 17), Lines 4–7 kHz at 1.2–2.2 s (28 to 33); the treble's rise time stays at 14 off.
+Most of the gain is not the move's: the partial lines' measures (versions 8 and 9) had never been searched, and `b2_top` back near 2.0e-7 takes most of them (Lines 1.2–2.5 kHz late 52 off to 19, 2.5–4 kHz at 0.6–1.2 s 76 to 36, at 1.2–2.2 s 80 to 46, 4–7 kHz at 0.6–1.2 s 54 to 35). The top's spectral tilt comes within range with the hammers nearer the capo bar (21 off to 8): 1/24 of the string at C8, 2.1 mm, outside a real grand's 1/12 to 1/17. Taken back to 1/17 (`strike_ratio_top` 0.0625) on 2026-12-10: 841 measures off to 858 (treble 225 to 235, top 70 to 77), most of them the spectral tilt (treble 8 off to 12, top 6 to 10, the top's median −27.1 to −24.0 dB against the band's −33.5) and the top's partials 2–4 (−34.7 to −33.2 dB, the band −38.7). The top is too bright at either value: the strike point was standing in for another cause. Worse: the sustain's brightness (20 off to 27), the release drop at 150–600 Hz (13 to 17), Lines 4–7 kHz at 1.2–2.2 s (28 to 33); the treble's rise time stays at 14 off.
 
 ### At the keyboard: the buzz is `b2_top`
 
