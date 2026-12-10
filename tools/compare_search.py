@@ -113,6 +113,22 @@ def put(text, p, value):
     return "\n".join(lines)
 
 
+# A real grand's C8 hammer strikes at 1/12 to 1/17 of its string (Conklin,
+# docs/steinway_d_gaps.md): strike_ratio_top, taken off strike_ratio at C8, keeps
+# the law's C8 within them, whatever strike_ratio the preset has.
+C8_RANGE = (1 / 12, 1 / 17)
+
+
+def limits(text, p):
+    """The bounds of a searched value: its own, and for strike_ratio_top those that
+    keep the law's C8 within a real grand's range."""
+    lo, hi = p[7], p[8]
+    if p[1] is None and p[2] == "strike_ratio_top":
+        sr = get(text, (None, None, "strike_ratio", None, None, None, 0.12, None, None))
+        lo, hi = max(lo, sr - C8_RANGE[0]), min(hi, sr - C8_RANGE[1])
+    return lo, hi
+
+
 def label(p):
     _, sec, key, idx, *_ = p
     return (f"{sec}." if sec else "") + key + (f"[{idx}]" if idx is not None else "")
@@ -131,8 +147,9 @@ def within(text):
     floor could not be stepped back over it (the steps are tried from where it stands)."""
     for p in P:
         cur = get(text, p)
-        if cur is not None and not p[7] <= cur <= p[8]:
-            new = min(max(cur, p[7]), p[8])
+        lo, hi = limits(text, p)
+        if cur is not None and not lo <= cur <= hi:
+            new = min(max(cur, lo), hi)
             log(f"BOUND {label(p)} {cur:.5g} -> {new:.5g}")
             text = put(text, p, new)
     return text
@@ -216,7 +233,8 @@ def main():
                         log(f"SKIP {label(p)}: absent")
                         break
                     new = cur * step ** sign if p[4] == "mul" else cur + sign * step
-                    if not p[7] <= new <= p[8]:
+                    lo, hi = limits(text, p)
+                    if not lo <= new <= hi:
                         break
                     trial = put(text, p, new)
                     try:

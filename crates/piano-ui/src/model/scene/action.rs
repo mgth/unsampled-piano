@@ -726,10 +726,15 @@ fn f32s(p: [f64; 3]) -> V3 {
 
 fn hammer(c: &Ctx, g: &Geo, m: u8) -> Hammer {
     // Where it strikes its strings, which may slope up to their bridge.
-    let z = string_z(c.sb, c.ends[(m - 21) as usize], m, drawn_share(c.model, c.sb, c.ends[(m - 21) as usize], m, c.model.note(m).strike_pos));
-    let mass = c.model.note(m).hammer.mass_kg;
+    let n = c.model.note(m);
+    let z = string_z(c.sb, c.ends[(m - 21) as usize], m, drawn_share(c.model, c.sb, c.ends[(m - 21) as usize], m, n.strike_pos));
+    let mass = n.hammer.mass_kg;
     let size = ((mass - 0.0054) / (0.011 - 0.0054)).clamp(0.0, 1.0);
-    Geo::hammer_at(g.pivot, g.yh, z, size, c.pitch(m))
+    // A hammer the technician moved on its shank: its crown off the
+    // hammers' line by as much, along its strings; the shank's pivot and
+    // the action stay where they are.
+    let moved = (n.strike_pos - n.strike_hung) * n.length;
+    Geo::hammer_at(g.pivot, g.yh + moved, z, size, c.pitch(m))
 }
 
 /// The angle key `m`'s hammer head is bored at: its strings' direction as
@@ -1250,7 +1255,7 @@ fn action(b: &mut Builder, c: &Ctx, g: &Geo, m: u8, h: &Hammer, shift: f64, dip:
     // The strings' height there (they may slope up to their bridge).
     let z = {
         let n = c.model.note(m);
-        string_z(c.sb, c.ends[(m - 21) as usize], m, drawn_share(c.model, c.sb, c.ends[(m - 21) as usize], m, c.model.damper.place_of(m, n.strike_pos, n.length)))
+        string_z(c.sb, c.ends[(m - 21) as usize], m, drawn_share(c.model, c.sb, c.ends[(m - 21) as usize], m, c.model.damper.place_of(m, n.strike_hung, n.length)))
     };
     let place = b.place;
     let corner = |a: f64, s: f64, h: f64| place.at(px + ux * a - uy * s, py + uy * a + ux * s, z + lift + h);
@@ -1287,7 +1292,7 @@ const DAMPER_WIRE_MIN: f64 = 0.053;
 pub(super) fn damper_at(model: &PianoModel, ends: StringEnds, m: u8) -> (f64, f64) {
     let n = model.note(m);
     let sb = model.soundboard.map(|s| s.resolved()).unwrap_or_default();
-    damper_point(ends, drawn_share(model, &sb, ends, m, model.damper.place_of(m, n.strike_pos, n.length)))
+    damper_point(ends, drawn_share(model, &sb, ends, m, model.damper.place_of(m, n.strike_hung, n.length)))
 }
 
 /// A grand's key `m`'s damper wire along (world y): under its head.
