@@ -10,7 +10,14 @@ the level were raised by each of the given offsets. The offline renderer
 writes the engine's output without the limiter, so the peaks can pass 0 dBFS.
 
   tools/output_level.py <MAPS ENSTDkCl/MUS dir> [--preset P] [--listening L]...
-      [--offsets 0,3,6] [--jobs 4] [--threads 4] [--keep DIR]
+      [--offsets 0,3,6] [--jobs 4] [--threads 4] [--keep DIR] [--check]
+
+With --check it is a guard: it fails (exit status 1) when the model's
+loudness strays from the recordings' by more than 1.5 dB on average, or when
+the limiter would work on a piece more than 1 % of the time or by more than
+2 dB at the level as it is. Run it after a change that may move the output
+level (gains, microphones, the board's radiation): the shipped preset with
+its default listening set-up is what a player hears first.
 
 Needs ffmpeg (loudness), numpy and scipy (docs/limiter.md, "The output level").
 """
@@ -24,6 +31,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PIECES = ["grieg_butterfly", "mz_331_2", "chpn-p19", "schu_143_3", "liz_et6", "chpn-e01"]
 CEILING_DB = -1.0
 RELEASE_S = 0.1
+# The guard's tolerances (--check).
+MAX_MEAN_DB = 1.5
+MAX_LIMITER_SHARE = 1.0
+MAX_LIMITER_DB = 2.0
 
 
 def loudness(path):
@@ -66,14 +77,18 @@ def limiter(x, sr):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("mus", help="MAPS ENSTDkCl/MUS directory (MIDI and WAV of each piece)")
-    ap.add_argument("--preset")
+    ap.add_argument("--preset", default=os.path.join(ROOT, "presets", "instruments", "Concert grand", "concert_grand.toml"),
+                    help="instrument preset (default: the shipped Concert grand)")
     ap.add_argument("--listening", action="append", default=[])
     ap.add_argument("--offsets", default="0,3,6", help="level offsets to try (dB), comma-separated")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--keep", help="keep the renders in this directory")
+    ap.add_argument("--check", action="store_true", help="fail when the level strays from the recordings' (a guard)")
     a = ap.parse_args()
     offsets = [float(v) for v in a.offsets.split(",")]
+    if a.check and 0.0 not in offsets:
+        offsets = [0.0] + offsets
     binary = os.path.join(ROOT, "target", "release", "unsampled-piano-render")
     out = a.keep or tempfile.mkdtemp(dir=os.path.join(ROOT, "out") if os.path.isdir(os.path.join(ROOT, "out")) else None)
     os.makedirs(out, exist_ok=True)
@@ -94,7 +109,7 @@ def main():
 
     head = f"{'piece':16s} {'real LUFS/peak':>15s} {'model LUFS/peak':>16s} {'diff':>5s}"
     print(head + "".join(f" | {f'{o:+g} dB: LUFS, limiter':>26s}" for o in offsets))
-    diffs = []
+    diffs, faults = [], []
     for name, wav in zip(PIECES, wavs):
         real = os.path.join(a.mus, f"MAPS_MUS-{name}_ENSTDkCl.wav")
         _, xr = wavfile.read(real)
@@ -106,10 +121,15 @@ def main():
         row = f"{name:16s} {lr:7.1f} {pr:6.1f}  {lm:8.1f} {peak_db(x):6.1f}  {lm - lr:+5.1f}"
         for o in offsets:
             share, most = limiter(x * 10 ** (o / 20), sr)
+            if o == 0.0 and (share > MAX_LIMITER_SHARE or most > MAX_LIMITER_DB):
+                faults.append(f"{name}: the limiter works {share:.2f} % of the time, up to {most:.1f} dB")
             lim = "idle" if most == 0 else f"{share:.2f} % ≤ {most:.1f} dB"
             row += f" | {lm + o:6.1f} {lim:>19s}"
         print(row, flush=True)
-    print(f"model − real: mean {np.mean(diffs):+.1f} dB, from {min(diffs):+.1f} to {max(diffs):+.1f}")
+    mean = float(np.mean(diffs))
+    print(f"model − real: mean {mean:+.1f} dB, from {min(diffs):+.1f} to {max(diffs):+.1f}")
+    if abs(mean) > MAX_MEAN_DB:
+        faults.append(f"the model is {mean:+.1f} dB from the recordings on average (at most ±{MAX_MEAN_DB})")
     if not a.keep:
         for w in wavs:
             os.remove(w)
@@ -117,6 +137,11 @@ def main():
             os.rmdir(out)
         except OSError:
             pass
+    if a.check:
+        for f in faults:
+            print(f"FAIL {f}")
+        print("output level: " + ("FAIL" if faults else "ok"))
+        return 1 if faults else 0
 
 
 if __name__ == "__main__":

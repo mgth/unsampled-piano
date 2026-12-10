@@ -412,6 +412,15 @@ impl Supervisor {
             }
             self.doubled_told = status.doubled_notes;
             let mut out = String::new();
+            if let Some(l) = status.short_term_lufs.filter(|&l| l > -70.0) {
+                out += &format!("  {l:.1} LUFS");
+                if let Some(i) = status.integrated_lufs {
+                    out += &format!(" (integrated {i:.1})");
+                }
+            }
+            if status.compression_db > 0.05 {
+                out += &format!("  compressor -{:.1} dB", status.compression_db);
+            }
             if status.limiting_db > 0.05 {
                 out += &format!("  limiter -{:.1} dB", status.limiting_db);
             }

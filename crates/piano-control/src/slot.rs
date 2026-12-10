@@ -89,8 +89,12 @@ pub struct EngineSlot {
     shared: Arc<Shared>,
     /// The current engine's duplicate count already added to `shared`.
     doubled_seen: u32,
-    /// On the engines' sum, the last stage (live `limiter`).
+    /// On the engines' sum, the last stages: the compressor (live
+    /// `compressor.*`, off by default), the limiter (live `limiter`), then
+    /// the loudness meter.
+    compressor: piano_core::dynamics::CompressorStage,
     limiter: piano_core::limiter::Limiter,
+    loudness: piano_core::loudness::Loudness,
     /// The engines' state for the interface: this block's, the most of
     /// every block since it was last published, and the samples since.
     observation: Box<piano_core::Observation>,
@@ -140,7 +144,9 @@ impl EngineSlot {
             sample_rate: cfg.sample_rate,
             shared,
             doubled_seen: 0,
+            compressor: piano_core::dynamics::CompressorStage::new(cfg.sample_rate),
             limiter: piano_core::limiter::Limiter::new(cfg.sample_rate),
+            loudness: piano_core::loudness::Loudness::new(cfg.sample_rate),
             observation: Box::default(),
             held: Box::default(),
             since_observed: 0,
@@ -360,13 +366,19 @@ impl EngineSlot {
         }
     }
 
-    /// The limiter (when on) on the engines' sum, then the meter: samples
-    /// above full scale, the peak and the gain reduction, for the status.
+    /// The compressor and the limiter (when on) on the engines' sum, then
+    /// the meters: samples above full scale, the peak, the gain reductions
+    /// and the loudness, for the status.
     fn output_stage(&mut self, out: &mut [&mut [f32]]) {
         let live = self.current.live_model();
+        let squeezed = self.compressor.process(out, &live.compressor);
+        if squeezed > 0.0 {
+            self.shared.compressing.fetch_max((100.0 * squeezed.min(1000.0)) as u32, Ordering::Relaxed);
+        }
         if live.limiter >= 0.5 {
             let ceiling = 10f32.powf(live.limiter_ceiling_db.min(0.0) as f32 / 20.0);
-            let lowest = self.limiter.process_channels(out, ceiling);
+            let ahead = self.limiter.lookahead_samples(live.limiter_lookahead_ms);
+            let lowest = self.limiter.process_channels(out, ceiling, ahead);
             if lowest < 1.0 {
                 self.shared.limiting.fetch_max((-2000.0 * lowest.log10()) as u32, Ordering::Relaxed);
             }
@@ -383,6 +395,16 @@ impl EngineSlot {
             self.shared.clipped.fetch_add(over, Ordering::Relaxed);
         }
         self.shared.peak.fetch_max((peak.min(400_000.0) * 1e4) as u32, Ordering::Relaxed);
+        if self.shared.loudness_reset.swap(false, Ordering::Relaxed) {
+            self.loudness.reset_integrated();
+        }
+        {
+            let chans: [&[f32]; MAX_CHANNELS] = std::array::from_fn(|c| out.get(c).map_or(&[][..], |o| &o[..]));
+            self.loudness.process(&chans[..out.len().min(MAX_CHANNELS)]);
+        }
+        let bits = |v: Option<f64>| v.map_or(f32::NAN, |v| v as f32).to_bits();
+        self.shared.short_term.store(bits(self.loudness.short_term()), Ordering::Relaxed);
+        self.shared.integrated.store(bits(self.loudness.integrated()), Ordering::Relaxed);
     }
 
     /// Renders the current engine into `left`/`right` and each replaced one

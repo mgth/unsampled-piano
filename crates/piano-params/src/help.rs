@@ -47,10 +47,62 @@ const HELP: &[(&str, &str, &str)] = &[
         "Keeps the output from clipping: loud attacks, the treble's above all, can pass full scale long \
          before the music sounds loud, and clip further down the chain (a harsh crack). On by default. \
          The status bar shows CLIP when samples go over, and how much the limiter takes off.",
-        "Without latency: the gain falls at once to what a sample above the ceiling needs and comes \
-         back with a 100 ms time constant, both channels alike (docs/limiter.md).",
+        "Without look-ahead (the default) the gain falls at once to what a sample above the ceiling \
+         needs: no latency, but a fall of several dB from one sample to the next is a crack. It comes \
+         back with a 100 ms time constant, every channel alike (docs/limiter.md).",
     ),
     ("limiter_ceiling_db", "The highest level the limiter lets out.", "Ceiling in dBFS (−1 by default, at most 0)."),
+    (
+        "limiter_lookahead_ms",
+        "How far ahead the limiter sees the peaks: it then lowers the gain smoothly before a peak \
+         instead of at once, which keeps a hard-pushed output clean. The sound is delayed by as much. \
+         0 (no delay) by default; 1–2 ms when the output is pushed into the limiter, with the \
+         compressor above all. Part of the recording chain, not of the piano.",
+        "The smallest gain the next L + 1 samples need (a sliding minimum), averaged over L + 1 \
+         samples: a ramp that reaches each peak's need at the peak, the output delayed by L samples. \
+         At most 5 ms. A change while playing starts the delay line again from silence (a short gap); \
+         the plugin does not report the delay to the host (docs/limiter.md).",
+    ),
+    // The recording chain's compressor (piano_core::dynamics, docs/limiter.md).
+    (
+        "compressor.enabled",
+        "A mastering compressor on the output, before the limiter, off by default. It is not a part \
+         of the piano: a piano heard in a room, or recorded at one fixed gain, keeps its whole \
+         dynamics (soft pieces near −26 LUFS, loud ones near −19, peaks 20 dB above). Records and the \
+         system's sounds are louder because they are compressed and limited; this does the same, \
+         when asked. With it, give the limiter 1–2 ms of look-ahead.",
+        "Feed-forward, every channel alike: the largest sample's level through a static curve \
+         (threshold, ratio, 6 dB soft knee), the gain reduction smoothed in dB (attack while it grows, \
+         release while it falls), then the make-up gain. On, off and the make-up move over 20 ms; off, \
+         the output is the input bit for bit. A matter of taste, never a value measured on a piano.",
+    ),
+    (
+        "compressor.threshold_db",
+        "Level above which the compressor lowers the gain (dBFS, of the louder channel's samples).",
+        "−24 dBFS by default: the attacks of a mezzo-forte piece go over it. Soft knee 6 dB wide.",
+    ),
+    (
+        "compressor.ratio",
+        "How hard the compressor squeezes above the threshold: 3 means 3 dB in for 1 dB out.",
+        "Below 1 counts as 1 (no compression). 3:1 by default: gentle; 10:1 and above acts as a limiter.",
+    ),
+    (
+        "compressor.attack_ms",
+        "How fast the compressor lowers the gain when the level rises over the threshold.",
+        "Time constant (ms) of the gain reduction while it grows, 10 ms by default. Shorter catches \
+         the hammer's attack too and dulls it; longer lets the attack through to the limiter.",
+    ),
+    (
+        "compressor.release_ms",
+        "How fast the compressor gives the gain back when the level falls.",
+        "Time constant (ms) of the gain reduction while it falls, 200 ms by default. Shorter brings \
+         the decaying notes up (the piano sustains longer than it does); longer can pump.",
+    ),
+    (
+        "compressor.makeup_db",
+        "Gain after the compressor, to bring back up what it took off: the louder overall level.",
+        "dB, +8 by default, after the compression and before the limiter; it moves over 20 ms.",
+    ),
     (
         "output_gain_db",
         "Overall level, like the gain of the microphone preamp. It does not change the tone.",

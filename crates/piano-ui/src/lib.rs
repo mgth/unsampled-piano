@@ -132,9 +132,11 @@ pub struct PianoUi {
     /// CPU load shown: the peak over the last second (the status gives the
     /// peak since it was last read).
     load: LoadMeter,
-    /// Clipping seen (held a few seconds), the limiter's reduction.
+    /// Clipping seen (held a few seconds), the limiter's and the
+    /// compressor's reductions.
     clip: Hold,
     limiting: LoadMeter,
+    compressing: LoadMeter,
     host_page: Option<Box<dyn HostPage>>,
     host_bar: Option<Box<dyn HostBar>>,
 }
@@ -215,6 +217,7 @@ impl PianoUi {
             load: LoadMeter::default(),
             clip: Hold::default(),
             limiting: LoadMeter::default(),
+            compressing: LoadMeter::default(),
             host_page: None,
             host_bar: None,
         }
@@ -413,6 +416,25 @@ impl PianoUi {
                 ui.label(format!("{} voices", status.voices));
                 ui.separator();
                 ui.label(format!("CPU {:.0} %", 100.0 * self.load.update(status.load))).on_hover_text("Audio callback time over buffer duration, peak of the last second");
+                if let Some(short) = status.short_term_lufs {
+                    ui.separator();
+                    let show = |v: f32| if v > -70.0 { format!("{v:.1} LUFS") } else { "— LUFS".into() };
+                    let integrated = status.integrated_lufs.map_or("nothing yet".into(), show);
+                    let meter = ui.add(egui::Label::new(show(short)).sense(egui::Sense::click())).on_hover_text(format!(
+                        "Loudness of the output over the last 3 s (EBU R128 short-term). Integrated since the last reset: {integrated}; \
+                         click to start it again.\n\nA real piano recorded at one fixed gain sits at −19 to −27 LUFS from loud to soft \
+                         pieces, its peaks about 20 dB above. Records and the system's sounds sit at −14 LUFS or louder because they \
+                         are compressed and limited: the compressor and the limiter's look-ahead (Player page) do that, when asked."
+                    ));
+                    if meter.clicked() {
+                        control.reset_loudness();
+                    }
+                }
+                let compressing = self.compressing.update(status.compression_db);
+                if compressing > 0.05 {
+                    ui.separator();
+                    ui.label(format!("Compressor -{compressing:.1} dB")).on_hover_text("The compressor's largest gain reduction in the last second, before its make-up gain.");
+                }
                 let limiting = self.limiting.update(status.limiting_db);
                 if limiting > 0.05 {
                     ui.separator();

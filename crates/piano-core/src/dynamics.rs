@@ -1,0 +1,192 @@
+//! The recording chain's compressor: an optional mastering stage on the
+//! sum of the engines, before the limiter, off by default (docs/limiter.md,
+//! "Mastering").
+//!
+//! It is not a part of the piano. A real piano heard in a room, or recorded
+//! at one fixed gain, has its whole dynamics: about 20 dB from its peaks to
+//! its loudness, and soft pieces 8 dB under loud ones. Records and the
+//! system's other sounds are louder because they are compressed and limited
+//! at mastering; this stage does the same when asked, and only then.
+//!
+//! Feed-forward, the channels linked (one gain for all, the image stays): the
+//! largest sample's level in dB goes through a static curve with a 6 dB soft
+//! knee (`threshold_db`, `ratio`), and the gain reduction it asks for is
+//! smoothed in dB, with `attack_ms` while it grows and `release_ms` while it
+//! falls (the "smooth branching" detector of Giannoulis, Massberg and Reiss,
+//! JAES 2012). `makeup_db` is added after. Switching it on or off, and the
+//! make-up gain, move over 20 ms: no jump. Off, and once that ramp has run
+//! out, the output is the input, bit for bit.
+
+/// Knee width (dB): the curve bends over this range around the threshold.
+const KNEE_DB: f64 = 6.0;
+/// Time constant (s) of the on/off ramp and of the make-up gain.
+const SMOOTH_S: f64 = 0.02;
+
+/// The compressor's settings (live parameters `compressor.*`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+pub struct Compressor {
+    /// 0 off, 1 on (a number, like `limiter`, so that it is live).
+    pub enabled: f64,
+    /// Level (dBFS, of the largest sample) above which the gain falls.
+    pub threshold_db: f64,
+    /// Above the threshold, dB in for each dB out.
+    pub ratio: f64,
+    /// Time constants (ms) of the gain reduction growing and falling.
+    pub attack_ms: f64,
+    pub release_ms: f64,
+    /// Gain (dB) after the compression.
+    pub makeup_db: f64,
+}
+
+impl Compressor {
+    /// Off; once on, a gentle mastering setting: −24 dBFS, 3:1, 10 ms /
+    /// 200 ms, +8 dB of make-up.
+    pub const OFF: Self = Self { enabled: 0.0, threshold_db: -24.0, ratio: 3.0, attack_ms: 10.0, release_ms: 200.0, makeup_db: 8.0 };
+
+    pub fn is_on(&self) -> bool {
+        self.enabled >= 0.5
+    }
+
+    /// Output level (dB) for an input level `x` (dB), the make-up apart:
+    /// the static curve with its soft knee.
+    pub fn curve_db(&self, x: f64) -> f64 {
+        let (t, r) = (self.threshold_db, self.ratio.max(1.0));
+        let over = x - t;
+        if 2.0 * over < -KNEE_DB {
+            x
+        } else if 2.0 * over <= KNEE_DB {
+            x + (1.0 / r - 1.0) * (over + KNEE_DB / 2.0).powi(2) / (2.0 * KNEE_DB)
+        } else {
+            t + over / r
+        }
+    }
+}
+
+impl Default for Compressor {
+    fn default() -> Self {
+        Self::OFF
+    }
+}
+
+/// Time constant `secs` as a one-pole coefficient at `sr`.
+fn pole(secs: f64, sr: f64) -> f64 {
+    (-1.0 / (secs.max(1e-5) * sr)).exp()
+}
+
+pub struct CompressorStage {
+    sample_rate: f64,
+    smooth: f64,
+    /// Gain reduction (dB, ≤ 0) as smoothed.
+    reduction_db: f64,
+    /// How much of the stage is in (0 off … 1 on) and the make-up (linear).
+    wet: f64,
+    makeup: f64,
+}
+
+impl CompressorStage {
+    pub fn new(sample_rate: f64) -> Self {
+        Self { sample_rate, smooth: pole(SMOOTH_S, sample_rate), reduction_db: 0.0, wet: 0.0, makeup: 1.0 }
+    }
+
+    /// Compresses the channels in place, all alike; returns the largest
+    /// gain reduction of the block (dB, ≥ 0), make-up apart.
+    pub fn process(&mut self, out: &mut [&mut [f32]], c: &Compressor) -> f64 {
+        let on = c.is_on() && [c.threshold_db, c.ratio, c.attack_ms, c.release_ms, c.makeup_db].iter().all(|v| v.is_finite());
+        let target_wet = if on { 1.0 } else { 0.0 };
+        if !on && self.wet == 0.0 {
+            self.reduction_db = 0.0;
+            self.makeup = 1.0;
+            return 0.0;
+        }
+        let makeup_target = if on { 10f64.powf(c.makeup_db.clamp(-24.0, 48.0) / 20.0) } else { self.makeup };
+        let (att, rel) = (pole(c.attack_ms / 1000.0, self.sample_rate), pole(c.release_ms / 1000.0, self.sample_rate));
+        let len = out.first().map_or(0, |o| o.len());
+        let mut most = 0.0f64;
+        for t in 0..len {
+            let peak = out.iter().fold(0.0f32, |m, o| m.max(o[t].abs())) as f64;
+            let x = 20.0 * peak.max(1e-9).log10();
+            let want = if on { c.curve_db(x) - x } else { 0.0 };
+            let k = if want < self.reduction_db { att } else { rel };
+            self.reduction_db = k * self.reduction_db + (1.0 - k) * want;
+            self.wet = self.smooth * self.wet + (1.0 - self.smooth) * target_wet;
+            self.makeup = self.smooth * self.makeup + (1.0 - self.smooth) * makeup_target;
+            if !on && self.wet < 1e-6 {
+                self.wet = 0.0;
+            }
+            let g = 1.0 + self.wet * (10f64.powf(self.reduction_db / 20.0) * self.makeup - 1.0);
+            for o in out.iter_mut() {
+                o[t] = (o[t] as f64 * g) as f32;
+            }
+            most = most.max(-self.reduction_db);
+        }
+        most
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(sr: f64, peak: f64, n: usize) -> Vec<f32> {
+        (0..n).map(|i| (peak * (std::f64::consts::TAU * 440.0 * i as f64 / sr).sin()) as f32).collect()
+    }
+
+    #[test]
+    fn the_curve_has_its_threshold_ratio_and_knee() {
+        let c = Compressor { ratio: 4.0, threshold_db: -20.0, ..Compressor::OFF };
+        assert_eq!(c.curve_db(-40.0), -40.0);
+        assert!((c.curve_db(0.0) - (-15.0)).abs() < 1e-12);
+        // Continuous at both ends of the knee, under the line in between.
+        for x in [-23.0, -17.0] {
+            let (a, b) = (c.curve_db(x - 1e-9), c.curve_db(x + 1e-9));
+            assert!((a - b).abs() < 1e-6);
+        }
+        assert!(c.curve_db(-20.0) < -20.0 && c.curve_db(-20.0) > -21.0);
+    }
+
+    /// A steady tone 12 dB over the threshold at 3:1 comes out 8 dB
+    /// lower, plus the make-up.
+    #[test]
+    fn a_steady_tone_settles_on_the_curve() {
+        let sr = 48_000.0;
+        let c = Compressor { enabled: 1.0, threshold_db: -24.0, ratio: 3.0, makeup_db: 2.0, ..Compressor::OFF };
+        let mut st = CompressorStage::new(sr);
+        let mut l = tone(sr, 10f64.powf(-12.0 / 20.0), 96_000);
+        let mut r = l.clone();
+        st.process(&mut [&mut l, &mut r], &c);
+        let tail = &l[90_000..];
+        let peak = tail.iter().fold(0.0f32, |m, x| m.max(x.abs())) as f64;
+        // A peak detector on a sine dips between peaks: within 1 dB.
+        let got = 20.0 * peak.log10();
+        assert!((got - (-12.0 - 8.0 + 2.0)).abs() < 1.0, "{got}");
+    }
+
+    /// Off from the start, nothing changes, bit for bit; switched on and
+    /// off again, the gain moves without a jump.
+    #[test]
+    fn off_is_transparent_and_switching_does_not_jump() {
+        let sr = 48_000.0;
+        let mut st = CompressorStage::new(sr);
+        let a = tone(sr, 0.5, 4800);
+        let mut l = a.clone();
+        let mut r = a.clone();
+        st.process(&mut [&mut l, &mut r], &Compressor::OFF);
+        assert_eq!(l, a);
+        let on = Compressor { enabled: 1.0, ..Compressor::OFF };
+        let dc = vec![0.5f32; 9600];
+        let (mut l, mut r) = (dc.clone(), dc.clone());
+        st.process(&mut [&mut l, &mut r], &on);
+        let (mut l2, mut r2) = (dc.clone(), dc.clone());
+        st.process(&mut [&mut l2, &mut r2], &Compressor::OFF);
+        let all: Vec<f32> = l.iter().chain(&l2).copied().collect();
+        let biggest_step = all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(biggest_step < 0.01, "{biggest_step}");
+        // Off again: back to the input exactly once the ramp has run out.
+        let (mut l3, mut r3) = (dc.clone(), dc.clone());
+        st.process(&mut [&mut l3, &mut r3], &Compressor::OFF);
+        let (mut l4, mut r4) = (dc.clone(), dc.clone());
+        st.process(&mut [&mut l4, &mut r4], &Compressor::OFF);
+        assert_eq!(l4, dc);
+    }
+}

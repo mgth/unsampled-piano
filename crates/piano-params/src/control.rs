@@ -45,6 +45,8 @@ pub trait PianoControl {
     fn hold_pedal(&mut self, cc: u8, down: bool) {
         let _ = (cc, down);
     }
+    /// Starts the integrated loudness again ([`Status::integrated_lufs`]).
+    fn reset_loudness(&mut self) {}
     /// Whether a controller may be learnt for `path` (a plugin leaves its
     /// automatable parameters to the host's own MIDI mapping).
     fn midi_learnable(&self, path: &str) -> bool {
@@ -71,6 +73,13 @@ pub struct Status {
     pub clipped: u32,
     pub peak: f32,
     pub limiting_db: f32,
+    /// Since the last status: the compressor's largest gain reduction (dB).
+    pub compression_db: f32,
+    /// The output's loudness (EBU R128, LUFS): the last 3 s, and integrated
+    /// since the start or [`PianoControl::reset_loudness`]. None where the
+    /// host does not measure it, or before there is any.
+    pub short_term_lufs: Option<f32>,
+    pub integrated_lufs: Option<f32>,
     /// Last error (preset, build), for display.
     pub error: Option<String>,
 }

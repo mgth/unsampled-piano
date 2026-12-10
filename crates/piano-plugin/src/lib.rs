@@ -115,9 +115,9 @@ impl Plugin for Piano {
     }
 
     /// A state saved before a host parameter existed: see
-    /// [`params::fill_missing_eq`].
+    /// [`params::fill_missing_output_stage`].
     fn filter_state(state: &mut PluginState) {
-        params::fill_missing_eq(state);
+        params::fill_missing_output_stage(state);
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {

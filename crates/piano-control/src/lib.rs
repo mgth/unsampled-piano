@@ -21,7 +21,7 @@ pub mod replay;
 pub mod slot;
 
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -60,6 +60,16 @@ pub struct Shared {
     pub clipped: AtomicU32,
     pub peak: AtomicU32,
     pub limiting: AtomicU32,
+    /// Since the last status: the compressor's largest gain reduction
+    /// (dB ×100).
+    pub compressing: AtomicU32,
+    /// The output's loudness as it stands (f32 bits, LUFS; NaN: none yet):
+    /// the last 3 s, and integrated since the last reset.
+    pub short_term: AtomicU32,
+    pub integrated: AtomicU32,
+    /// Set by [`PianoControl::reset_loudness`], cleared by the audio side
+    /// once it has started the integrated loudness again.
+    pub loudness_reset: AtomicBool,
     /// The engines' state for the interface ([`Controller::observe`]).
     pub observed: Observed,
 }
@@ -162,7 +172,8 @@ pub fn new(model: PianoModel, cfg: EngineConfig) -> (Controller, EngineSlot) {
     let t = Instant::now();
     let engine = Box::new(Engine::with_instrument(cfg, Arc::new(cfg.quality.instrument(&model, cfg.sample_rate))));
     let report = Arc::new(Mutex::new(Report { last_build: Some(t.elapsed()), error: None }));
-    let shared = Arc::new(Shared::default());
+    let none = f32::NAN.to_bits();
+    let shared = Arc::new(Shared { short_term: AtomicU32::new(none), integrated: AtomicU32::new(none), ..Shared::default() });
     let (params_tx, params_rx) = rtrb::RingBuffer::new(1024);
     let (notes_tx, notes_rx) = rtrb::RingBuffer::new(256);
     let (engine_tx, engine_rx) = rtrb::RingBuffer::new(2);
@@ -253,6 +264,11 @@ impl Controller {
     }
 }
 
+/// A loudness the audio side stored (f32 bits), None while there is none.
+fn lufs(a: &AtomicU32) -> Option<f32> {
+    Some(f32::from_bits(a.load(Ordering::Relaxed))).filter(|v| v.is_finite())
+}
+
 impl PianoControl for Controller {
     fn model(&self) -> PianoModel {
         self.model
@@ -294,12 +310,19 @@ impl PianoControl for Controller {
             clipped: self.shared.clipped.swap(0, Ordering::Relaxed),
             peak: self.shared.peak.swap(0, Ordering::Relaxed) as f32 / 1e4,
             limiting_db: self.shared.limiting.swap(0, Ordering::Relaxed) as f32 / 100.0,
+            compression_db: self.shared.compressing.swap(0, Ordering::Relaxed) as f32 / 100.0,
+            short_term_lufs: lufs(&self.shared.short_term),
+            integrated_lufs: lufs(&self.shared.integrated),
             error: self.error.clone().or_else(|| report.error.clone()),
         }
     }
 
     fn midi(&mut self) -> Option<&mut MidiLearn> {
         Some(&mut self.midi)
+    }
+
+    fn reset_loudness(&mut self) {
+        self.shared.loudness_reset.store(true, Ordering::Relaxed);
     }
 
     fn observe(&self) -> Option<Observation> {
