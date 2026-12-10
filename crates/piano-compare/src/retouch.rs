@@ -63,7 +63,7 @@ const NM: usize = MEASURES.len();
 /// loses (a line fallen under its noise) counts as this far.
 const CLIP: f64 = 4.0;
 /// Half-width of the running median of the trend, keys.
-const SPAN: usize = 5;
+pub(crate) const SPAN: usize = 5;
 /// A key is fitted when it has this many residuals over its layers and
 /// measures.
 const MIN_ROWS: usize = 6;
