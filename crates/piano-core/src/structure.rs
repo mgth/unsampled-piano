@@ -65,7 +65,10 @@ pub struct FrameParams {
     /// agraffes, they pass under a bar cast in the frame, over bearing bars
     /// in front of it. The interface's view draws it; the engine holds every
     /// string's far end the same way, agraffe or bar. Off by default, and
-    /// in a preset saved before it existed: agraffes on every key.
+    /// in a preset saved before it existed: agraffes on every key. A capo
+    /// bar covers the treble (from about C5 on real grands, D5 on a D): a
+    /// `capo_from` below [`CAPO_LOWEST`], however it was set, counts as
+    /// that key ([`Self::capo_lowest`]).
     #[cfg_attr(feature = "serde", serde(default))]
     pub capo_bar: bool,
     #[cfg_attr(feature = "serde", serde(default = "capo_from"))]
@@ -116,6 +119,12 @@ fn duplex_loss() -> f64 {
 }
 
 #[cfg(feature = "serde")]
+/// The lowest key a capo bar may start from: C4, a margin under every real
+/// piano's (about C5 up; D5 on a Steinway D). No piano has one over the
+/// bass or the tenor, where the frame's front bar could not both rest on
+/// its nose and clear the dampers.
+pub const CAPO_LOWEST: u8 = 60;
+
 fn capo_from() -> u8 {
     FrameParams::GRAND_2M.capo_from
 }
@@ -168,9 +177,15 @@ impl FrameParams {
         duplex_loss: 3.5,
     };
 
+    /// The lowest key under the capo bar: `capo_from`, from
+    /// [`CAPO_LOWEST`] up.
+    pub fn capo_lowest(&self) -> u8 {
+        self.capo_from.max(CAPO_LOWEST)
+    }
+
     /// Whether key `note`'s strings end under the capo bar.
     pub fn capo(&self, note: u8) -> bool {
-        self.capo_bar && note >= self.capo_from
+        self.capo_bar && note >= self.capo_lowest()
     }
 
     /// The keys that bear on one bar with key `note` in front of the capo
@@ -181,7 +196,7 @@ impl FrameParams {
             return None;
         }
         let group = self.duplex_group.max(1);
-        let starts = |k: u8| k == self.capo_from || k == board.main_bridge_from || board.section_gap(k) > 0.0;
+        let starts = |k: u8| k == self.capo_lowest() || k == board.main_bridge_from || board.section_gap(k) > 0.0;
         let lo = (21..=note).rev().find(|&k| starts(k)).unwrap_or(21);
         let hi = (note + 1..=108).find(|&k| starts(k)).map_or(108, |k| k - 1);
         let first = lo + (note - lo) / group * group;

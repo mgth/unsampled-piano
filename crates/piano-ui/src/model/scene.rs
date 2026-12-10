@@ -1632,7 +1632,7 @@ pub fn tuning_pins(model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds
         if m < sb.main_bridge_from {
             return None;
         }
-        let starts = |k: u8| k == sb.main_bridge_from || sb.section_gap(k) > 0.0 || (model.frame.capo_bar && k == model.frame.capo_from);
+        let starts = |k: u8| k == sb.main_bridge_from || sb.section_gap(k) > 0.0 || (model.frame.capo_bar && k == model.frame.capo_lowest());
         let first = (21..=m).rev().find(|&k| starts(k)).unwrap_or(21);
         let last = (m + 1..=108).find(|&k| starts(k)).map_or(108, |k| k - 1);
         Some((first..=last).map(|k| ends[(k - 21) as usize].0 .0 - first_gap(k)).fold(f64::MIN, f64::max))
@@ -3419,9 +3419,13 @@ mod tests {
         // Every damper up: no part of the plate over the strings comes
         // down into a damper's head, on the default grand, on a built
         // board and on the Concert grand (whose struts run beside the bass
-        // dampers, at the bar's height over the bass strings).
+        // dampers, at the bar's height over the bass strings), and on the
+        // default grand with a capo bar set from G#2, which counts as from C4.
         let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
-        for (i, m) in [PianoModel::default(), built(), piano_host::load_preset(&preset).unwrap()].into_iter().enumerate() {
+        let mut early = PianoModel::default();
+        early.frame.capo_bar = true;
+        early.frame.capo_from = 44;
+        for (i, m) in [PianoModel::default(), built(), piano_host::load_preset(&preset).unwrap(), early].into_iter().enumerate() {
             let mut obs = Observation::default();
             for k in obs.keys.iter_mut() {
                 k.damper = 0.0;

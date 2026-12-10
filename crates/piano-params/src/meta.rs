@@ -229,7 +229,8 @@ const CURATED: &[(&str, &str, &str, f64, f64, bool)] = &[
     ("soundboard.lid_removed", "Lid removed", "", 0.0, 1.0, false),
     ("frame.capo_bar", "Capo bar in the treble", "", 0.0, 1.0, false),
     // (A capo bar covers the treble: from C5 or so up on real grands, D5 on
-    // a D; C4 leaves a margin, a bar over the bass or tenor is no piano.)
+    // a D; C4 leaves a margin, a bar over the bass or tenor is no piano:
+    // piano_core::structure::CAPO_LOWEST, which the model holds to.)
     ("frame.capo_from", "Lowest key under the capo bar", "", 60.0, 108.0, false),
     ("sympathetic.rear", "Rear duplex sounds", "", 0.0, 1.0, false),
     ("sympathetic.rear_from", "Lowest key with a bare rear length", "", 21.0, 108.0, false),
