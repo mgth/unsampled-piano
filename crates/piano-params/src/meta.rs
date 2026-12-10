@@ -228,7 +228,9 @@ const CURATED: &[(&str, &str, &str, f64, f64, bool)] = &[
     ("soundboard.lid_angle", "Lid angle (0: shut)", "°", 0.0, 60.0, false),
     ("soundboard.lid_removed", "Lid removed", "", 0.0, 1.0, false),
     ("frame.capo_bar", "Capo bar in the treble", "", 0.0, 1.0, false),
-    ("frame.capo_from", "Lowest key under the capo bar", "", 21.0, 108.0, false),
+    // (A capo bar covers the treble: from C5 or so up on real grands, D5 on
+    // a D; C4 leaves a margin, a bar over the bass or tenor is no piano.)
+    ("frame.capo_from", "Lowest key under the capo bar", "", 60.0, 108.0, false),
     ("sympathetic.rear", "Rear duplex sounds", "", 0.0, 1.0, false),
     ("sympathetic.rear_from", "Lowest key with a bare rear length", "", 21.0, 108.0, false),
     ("sympathetic.rear_loss", "Rear duplex decay", "1/s", 0.0, 60.0, false),
