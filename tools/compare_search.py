@@ -48,7 +48,7 @@ P = [
     ("spectral tilt", None, "hardness_slope", None, "add", 0.01, None, -0.15, 0.05),
     ("spectral tilt", None, "hardness_slope_top", None, "add", 0.015, None, 0.0, 0.3),
     ("spectral tilt", None, "hardness_slope_bass", None, "add", 0.006, None, -0.05, 0.1),
-    ("spectral tilt", None, "strike_ratio_top", None, "add", 0.01, None, 0.02, 0.12),
+    ("spectral tilt", None, "strike_ratio_top", None, "add", 0.01, 0.05, 0.02, 0.12),
     ("spectral tilt", None, "p_offset", None, "add", 0.1, 0.0, -0.6, 0.6),
     ("between partials", "body", "gain", None, "mul", 1.25, None, 0.005, 0.5),
     ("between partials", "body", "slope", None, "add", 0.75, None, -9.0, 3.0),
@@ -114,19 +114,23 @@ def put(text, p, value):
 
 
 # A real grand's C8 hammer strikes at 1/12 to 1/17 of its string (Conklin,
-# docs/steinway_d_gaps.md): strike_ratio_top, taken off strike_ratio at C8, keeps
-# the law's C8 within them, whatever strike_ratio the preset has.
-C8_RANGE = (1 / 12, 1 / 17)
+# docs/steinway_d_gaps.md). Where it strikes as played (the law, the hammers'
+# hanging spread, the technician's table and the felt's clearance of the capo)
+# is the model's to say: the tool tells it, and no trial leaves that range.
+C8_RANGE = (1 / 17, 1 / 12)
 
 
-def limits(text, p):
-    """The bounds of a searched value: its own, and for strike_ratio_top those that
-    keep the law's C8 within a real grand's range."""
-    lo, hi = p[7], p[8]
-    if p[1] is None and p[2] == "strike_ratio_top":
-        sr = get(text, (None, None, "strike_ratio", None, None, None, 0.12, None, None))
-        lo, hi = max(lo, sr - C8_RANGE[0]), min(hi, sr - C8_RANGE[1])
-    return lo, hi
+def c8(text):
+    """Where C8's hammer strikes as played, a share of its speaking length."""
+    with open(TRIAL, "w") as f:
+        f.write(text)
+    out = subprocess.run([TOOL, "--preset", TRIAL, "--c8-strike"], cwd=ROOT, check=True,
+                         capture_output=True, text=True, timeout=120).stdout
+    return json.loads(out.strip().splitlines()[-1])["played"]
+
+
+def c8_ok(text):
+    return C8_RANGE[0] - 1e-9 <= c8(text) <= C8_RANGE[1] + 1e-9
 
 
 def label(p):
@@ -147,11 +151,18 @@ def within(text):
     floor could not be stepped back over it (the steps are tried from where it stands)."""
     for p in P:
         cur = get(text, p)
-        lo, hi = limits(text, p)
+        lo, hi = p[7], p[8]
         if cur is not None and not lo <= cur <= hi:
             new = min(max(cur, lo), hi)
             log(f"BOUND {label(p)} {cur:.5g} -> {new:.5g}")
             text = put(text, p, new)
+    # No step of the search could bring C8 back without first leaving the
+    # range elsewhere: a start outside it is the preset's to fix.
+    if not c8_ok(text):
+        msg = (f"the start's C8 strikes at 1/{1 / c8(text):.1f} of its string as played, outside a real "
+               "grand's 1/12 to 1/17: set strike_ratio_top (or C8 in the [technician] table) first")
+        log("STOP " + msg)
+        sys.exit(msg)
     return text
 
 
@@ -233,10 +244,12 @@ def main():
                         log(f"SKIP {label(p)}: absent")
                         break
                     new = cur * step ** sign if p[4] == "mul" else cur + sign * step
-                    lo, hi = limits(text, p)
-                    if not lo <= new <= hi:
+                    if not p[7] <= new <= p[8]:
                         break
                     trial = put(text, p, new)
+                    if not c8_ok(trial):
+                        log(f"OUT {label(p)} {new:.5g}: C8 would strike at 1/{1 / c8(trial):.1f} of its string as played")
+                        break
                     try:
                         s = evaluate(trial)
                     except Exception as e:

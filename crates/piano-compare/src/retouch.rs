@@ -1230,10 +1230,20 @@ pub fn run(
     let mut search = Search { bench, obj, tables: opts.tables.clone(), smooth: opts.smooth, fitted, undamped: free };
     let mut meas = base.clone();
     let mut log = Vec::new();
-    // The linear rounds' label: the tables they fit.
+    // The rounds of the tables asked for, the linear ones labelled by the
+    // tables they fit: a round with none of its tables is not run.
     let linear: Vec<&str> = opts.tables.iter().filter(|&&t| t != Table::Unison).map(|t| t.name()).collect();
-    let linear = if linear.is_empty() { "none".to_string() } else { linear.join(", ") };
-    let steps: [(String, bool); 3] = [(format!("{linear} (1)"), true), ("unison".into(), false), (format!("{linear} (2)"), true)];
+    let unison = opts.tables.contains(&Table::Unison);
+    let mut steps: Vec<(String, bool)> = Vec::new();
+    if !linear.is_empty() {
+        steps.push((format!("{} (1)", linear.join(", ")), true));
+    }
+    if unison {
+        steps.push(("unison".into(), false));
+    }
+    if !linear.is_empty() {
+        steps.push((format!("{} (2)", linear.join(", ")), true));
+    }
     for (n, (label, linear)) in steps.iter().enumerate() {
         let (label, linear) = (label.as_str(), *linear);
         let (nx, nm, kept) = if linear { search.linear_round(&x, &meas, label, n == 0) } else { search.unison_round(&x, &meas, label) };

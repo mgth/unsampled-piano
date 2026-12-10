@@ -137,13 +137,19 @@ impl EvenPass {
                 self.evened = heard(&with_strike(&job.from, &placed.x));
                 self.seen = None;
                 let far = placed.keys.iter().filter(|k| k.mm.abs() >= 2.0).map(|k| note_name(k.midi)).collect::<Vec<_>>();
+                let outside = placed.law_outside.iter().map(|&(k, b)| format!("{} at 1/{:.1}", note_name(k), 1.0 / b)).collect::<Vec<_>>();
                 format!(
-                    "{} of {} keys placed off the law; the treble's unevenness {:.0} → {:.0} ({secs:.0} s).{}",
+                    "{} of {} keys placed off the law; the treble's unevenness {:.0} → {:.0} ({secs:.0} s).{}{}",
                     placed.moved,
                     placed.keys.len(),
                     placed.cost_before,
                     placed.cost_after,
-                    if far.is_empty() { String::new() } else { format!(" At the 2 mm bound: {} (more than a hammer's place mends).", far.join(", ")) }
+                    if far.is_empty() { String::new() } else { format!(" At the 2 mm bound: {} (more than a hammer's place mends).", far.join(", ")) },
+                    if outside.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" The law strikes {} of the string, outside a real grand's 1/12 to 1/17: the law's to fix (strike_ratio_top).", outside.join(", "))
+                    }
                 )
             }
         });
@@ -180,7 +186,7 @@ mod tests {
     /// A pass over, its outcome injected (no render): what it sets.
     fn over(pass: &mut EvenPass, from: PianoModel, x: [f64; 88]) {
         let keys = (TREBLE_FROM..=HIGH).map(|k| KeyPlaced { midi: k, mm: x[idx(k)], cost_before: 2.0, cost_after: 1.0, trials: Vec::new() }).collect();
-        let placed = Placed { x, keys, moved: 2, cost_before: 50.0, cost_after: 25.0 };
+        let placed = Placed { x, law_outside: Vec::new(), keys, moved: 2, cost_before: 50.0, cost_after: 25.0 };
         pass.job = Some(Job { progress: Arc::default(), result: Arc::new(Mutex::new(Some(Ok(placed)))), from, started: Instant::now() });
     }
 

@@ -122,6 +122,26 @@ pub(crate) fn comb(notes: &[&[Option<f32>]], beta_law: f64, length_mm: f64) -> O
     Some((best.1 as f64 * STEP_MM, best.1.abs() == steps))
 }
 
+/// The keys the comb moves, and where: each judged key by what its comb,
+/// read on the model as played and on the reference, still misses, both
+/// trends taken on the judged keys alone.
+fn comb_moves(model_read: &BTreeMap<u8, f64>, ref_read: &BTreeMap<u8, f64>, joint: &[u8], x_in: &[f64; 88]) -> BTreeMap<u8, f64> {
+    let (md, rd) = (departures(&only(model_read, joint)), departures(&only(ref_read, joint)));
+    joint
+        .iter()
+        .filter_map(|&k| {
+            let (lo, hi) = Table::Strike.bounds(k);
+            let v = quantise(x_in[idx(k)] + rd[&k] - md[&k]).clamp(lo, hi);
+            (v != x_in[idx(k)]).then_some((k, v))
+        })
+        .collect()
+}
+
+/// The values of `v` at `keys` alone.
+fn only(v: &BTreeMap<u8, f64>, keys: &[u8]) -> BTreeMap<u8, f64> {
+    keys.iter().filter_map(|k| Some((*k, *v.get(k)?))).collect()
+}
+
 /// Each value's departure from the running median of its neighbours.
 fn departures(v: &BTreeMap<u8, f64>) -> BTreeMap<u8, f64> {
     let t = retouch::trend(v);
@@ -214,6 +234,7 @@ pub fn run(
     let mut ref_keys = Vec::new();
     let mut ref_read: BTreeMap<u8, f64> = BTreeMap::new();
     let mut set_comb: BTreeMap<u8, f64> = BTreeMap::new();
+    let mut joint: Vec<u8> = Vec::new();
     let mut register = Vec::new();
     if reference.is_some() {
         for &k in &comb_keys {
@@ -241,21 +262,17 @@ pub fn run(
             let ks: Vec<u8> = comb_keys.iter().copied().filter(|&k| octave(k) == o).collect();
             register.push(json!({ "from": note_name(ks[0]), "to": note_name(*ks.last().unwrap()), "reference_median_mm": median(v.clone()), "model_median_mm": median(m), "keys": v.len() }));
         }
+        // The keys judged: trusted, read on the model and on the reference.
+        // Both trends are taken on these keys alone, so that a key missing
+        // on one side moves neither's.
+        joint = model_read.keys().copied().filter(|k| trusted.contains(k) && ref_read.contains_key(k)).collect();
         if opts.target == Target::Match {
-            // Each trusted key moved by what its comb, read the same way on
+            // Each judged key moved by what its comb, read the same way on
             // the model as it plays (its table included) and on the
             // reference, still misses: a key already matched stays.
-            let ref_dep = departures(&ref_read);
-            for (&k, &d) in &ref_dep {
-                let Some(&m) = model_dep.get(&k) else { continue };
-                if trusted.contains(&k) {
-                    let (lo, hi) = Table::Strike.bounds(k);
-                    let v = quantise(x_in[idx(k)] + d - m).clamp(lo, hi);
-                    if v != x_in[idx(k)] {
-                        x[idx(k)] = v;
-                        set_comb.insert(k, v);
-                    }
-                }
+            set_comb = comb_moves(&model_read, &ref_read, &joint, &x_in);
+            for (&k, &v) in &set_comb {
+                x[idx(k)] = v;
             }
         }
     }
@@ -264,12 +281,15 @@ pub fn run(
     if !set_comb.is_empty() {
         let after = bench.render(&with_strike(&heard, &x), &comb_keys, "the comb's keys set")?;
         let after_read: BTreeMap<u8, f64> = comb_keys.iter().filter_map(|&k| read(&after, k).filter(|r| !r.1).map(|r| (k, r.0))).collect();
-        let ad = departures(&after_read);
-        let refd = departures(&ref_read);
-        // On the keys read before, after and on the reference alike.
-        let common: Vec<u8> = set_comb.keys().copied().filter(|k| model_dep.contains_key(k) && ad.contains_key(k) && refd.contains_key(k)).collect();
-        let gap = |d: &BTreeMap<u8, f64>| rms(&common.iter().map(|k| d[k] - refd[k]).collect::<Vec<_>>());
-        let (b, a) = (gap(&model_dep), gap(&ad));
+        // On every judged key still read after (the keys set and their
+        // neighbours, whose trends they move), each trend on those keys.
+        let common: Vec<u8> = joint.iter().copied().filter(|k| after_read.contains_key(k)).collect();
+        let refd = departures(&only(&ref_read, &common));
+        let gap = |r: &BTreeMap<u8, f64>| {
+            let d = departures(&only(r, &common));
+            rms(&common.iter().map(|k| d[k] - refd[k]).collect::<Vec<_>>())
+        };
+        let (b, a) = (gap(&model_read), gap(&after_read));
         // A comb that follows the reference less than before is not kept.
         let reverted = common.is_empty() || a.partial_cmp(&b) != Some(std::cmp::Ordering::Less);
         eprintln!(
@@ -284,7 +304,7 @@ pub fn run(
             }
         }
     }
-    let comb_evidence = !set_comb.is_empty();
+    let comb_evidence = !joint.is_empty();
     if closure["reverted"] == true {
         set_comb.clear();
     }
@@ -305,6 +325,9 @@ pub fn run(
             json!({ "key": note_name(p.midi), "midi": p.midi, "mm": p.mm, "cost_before": p.cost_before, "cost_after": p.cost_after, "trials": tried })
         })
         .collect();
+    for &(k, beta) in &placed.law_outside {
+        eprintln!("strike: the law puts {}'s hammer at 1/{:.1} of its string, outside a real grand's range: the law's business (strike_ratio, strike_ratio_top), not this pass's", note_name(k), 1.0 / beta);
+    }
     if !placed.keys.is_empty() {
         eprintln!("strike: treble, {} keys judged, {moved} moved; cost {before_t:.0} -> {after_t:.0}", placed.keys.len());
     }
@@ -338,7 +361,7 @@ pub fn run(
     let values: Vec<serde_json::Value> = (LOW..=HIGH).filter(|&k| x[idx(k)] != 0.0).map(|k| json!([k, x[idx(k)]])).collect();
     let report = json!({
         "reference": opts.reference, "target": opts.target.name(), "layers": lnames, "smoothness": opts.smooth,
-        "comb": { "octaves": octaves, "reference_keys": ref_keys, "register": register, "keys_set": set_comb.len(), "closure": closure,
+        "comb": { "octaves": octaves, "reference_keys": ref_keys, "register": register, "keys_judged": joint.len(), "keys_set": set_comb.len(), "closure": closure,
                   "note": "mm from the model's law, on the model's string lengths" },
         "treble": { "keys_judged": tk.len(), "keys_moved": moved, "cost_before": before_t, "cost_after": after_t, "keys": treble_json },
         "strike_mm": values, "renders": bench.renders, "seconds": start.elapsed().as_secs_f64(),
@@ -367,9 +390,17 @@ pub fn run(
             let _ = writeln!(md, "| {}–{} | {} | {} | {} |", r["from"].as_str().unwrap_or("?"), r["to"].as_str().unwrap_or("?"), f(&r["reference_median_mm"]), f(&r["model_median_mm"]), r["keys"]);
         }
     }
-    let _ = writeln!(md, "\n{} keys set from the comb.", set_comb.len());
+    let _ = writeln!(md, "\n{} keys judged on the comb, {} set from it.", joint.len(), set_comb.len());
     if let (Some(b), Some(a)) = (closure["before_mm_rms"].as_f64(), closure["after_mm_rms"].as_f64()) {
-        let _ = writeln!(md, "Read again on the model with them, its comb against the reference's line: {b:.2} → {a:.2} mm rms.");
+        if closure["reverted"] == true {
+            let _ = writeln!(
+                md,
+                "The {} keys it would have set, read again on the model, took its comb further from the reference's line ({b:.2} → {a:.2} mm rms): not kept, the preset keeps those keys as they came ({b:.2} mm rms).",
+                closure["keys"]
+            );
+        } else {
+            let _ = writeln!(md, "Read again on the model with them, its comb against the reference's line: {b:.2} → {a:.2} mm rms.");
+        }
     }
     let _ = writeln!(md, "\n## The treble, from {}\n\n{} keys judged on partials 2 and 3 against the first at the attack, {moved} moved; cost {before_t:.0} → {after_t:.0} (floors of {FLOOR_DB} dB, squared).\n", note_name(TREBLE_FROM), tk.len());
     if !treble_json.is_empty() {
@@ -426,6 +457,26 @@ mod tests {
     fn too_few_partials_read_nothing() {
         let n: Vec<Option<f32>> = note(0.12).into_iter().take(MIN_PARTIALS - 1).collect();
         assert!(comb(&[n.as_slice()], 0.12, 1000.0).is_none());
+    }
+
+    /// A preset already matched stays as it is, though the reference reads
+    /// only every other key: both trends are taken on the keys read on both.
+    #[test]
+    fn a_matched_comb_stays_with_keys_missing() {
+        let keys: Vec<u8> = (48..60).collect();
+        let x_in: [f64; 88] = std::array::from_fn(|i| if (LOW as usize + i) % 2 == 0 { 1.0 } else { -1.0 });
+        // The model's line as played, its table in it; the reference's the same.
+        let model_read: BTreeMap<u8, f64> = keys.iter().map(|&k| (k, 0.3 * (k as f64 - 54.0) + x_in[idx(k)])).collect();
+        let ref_read: BTreeMap<u8, f64> = model_read.iter().filter(|(k, _)| *k % 4 < 2).map(|(k, v)| (*k, *v)).collect();
+        let joint: Vec<u8> = ref_read.keys().copied().collect();
+        assert!(comb_moves(&model_read, &ref_read, &joint, &x_in).is_empty());
+        // A key that does miss moves by what it misses (its neighbours'
+        // trends move with it: the closure judges them all).
+        let mut off = ref_read.clone();
+        let k = joint[3];
+        *off.get_mut(&k).unwrap() += 0.6;
+        let moved = comb_moves(&model_read, &off, &joint, &x_in);
+        assert!((moved[&k] - x_in[idx(k)] - 0.6).abs() < 1e-3, "{moved:?}");
     }
 
     /// A layer asked twice counts once, with a reference or without.

@@ -72,6 +72,8 @@ pub struct Line {
     pub beta_law: [f64; 88],
     pub hung_mm: [f64; 88],
     pub played_mm: [f64; 88],
+    /// The model as hung (its table flat), to place one hammer as played.
+    hung: PianoModel,
 }
 
 impl Line {
@@ -81,7 +83,7 @@ impl Line {
         hung.technician.strike = KeyTable::FLAT;
         let mut law = hung;
         law.strike_ratio_spread = 0.0;
-        let mut l = Line { length_mm: [0.0; 88], beta_law: [0.0; 88], hung_mm: [0.0; 88], played_mm: [0.0; 88] };
+        let mut l = Line { length_mm: [0.0; 88], beta_law: [0.0; 88], hung_mm: [0.0; 88], played_mm: [0.0; 88], hung };
         for k in LOW..=HIGH {
             let i = idx(k);
             let (p, h, w) = (played.note(k), hung.note(k), law.note(k));
@@ -92,17 +94,28 @@ impl Line {
         }
         l
     }
+
+    /// Key `k`'s strike point (share of its length) as played with its
+    /// hammer `mm` from the law: the felt's clearance of the capo included.
+    pub fn beta(&self, k: u8, mm: f64) -> f64 {
+        let mut m = self.hung;
+        m.technician.strike.set(k, mm);
+        m.note(k).strike_pos
+    }
 }
 
-/// Whether a place `mm` is one a technician could give key `k`. The law
-/// itself (0) always is: the pass moves hammers, not the law.
+/// Whether a place `mm` is one a technician could give key `k`: within the
+/// table's bounds (±1 mm from C7), and where the hammer then strikes as
+/// played (the felt's clearance of the capo included) never nearer the
+/// agraffe than 1/17, nor at C8 further than 1/12. The law itself (0) is
+/// judged the same way: a law outside them is reported, not followed.
 pub fn allowed(line: &Line, k: u8, mm: f64) -> bool {
-    if mm == 0.0 {
-        return true;
+    let (lo, hi) = bounds();
+    if mm < lo - 1e-9 || mm > hi + 1e-9 || (k >= TOP_FROM && mm.abs() > TOP_MM + 1e-9) {
+        return false;
     }
-    let i = idx(k);
-    let beta = line.beta_law[i] + (line.hung_mm[i] + mm) / line.length_mm[i];
-    (k < TOP_FROM || mm.abs() <= TOP_MM + 1e-9) && beta >= NEAREST - 1e-9 && (k < HIGH || beta <= FARTHEST_C8 + 1e-9)
+    let beta = line.beta(k, mm);
+    beta >= NEAREST - 1e-9 && (k < HIGH || beta <= FARTHEST_C8 + 1e-9)
 }
 
 pub fn with_strike(model: &PianoModel, x: &[f64; 88]) -> PianoModel {
@@ -218,6 +231,9 @@ pub struct KeyPlaced {
 /// The treble placed: the whole strike table, and each key judged.
 pub struct Placed {
     pub x: [f64; 88],
+    /// The treble keys whose law itself lies outside a real grand's range,
+    /// with where it puts them (share of the string): the law's business.
+    pub law_outside: Vec<(u8, f64)>,
     pub keys: Vec<KeyPlaced>,
     pub moved: usize,
     pub cost_before: f64,
@@ -232,18 +248,28 @@ pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, sha
     let line = Line::of(model, bench.quality);
     let judge = Treble::new(&aim, base, &bench.layers, shared);
     let tk = judge.keys();
-    let mut placed = Placed { x, keys: Vec::new(), moved: 0, cost_before: 0.0, cost_after: 0.0 };
+    let mut placed = Placed { x, law_outside: Vec::new(), keys: Vec::new(), moved: 0, cost_before: 0.0, cost_after: 0.0 };
     if tk.is_empty() {
         return Ok(placed);
     }
+    placed.law_outside = tk.iter().filter(|&&k| !allowed(&line, k, 0.0)).map(|&k| (k, line.beta(k, 0.0))).collect();
     let mut x = x;
     let mut trials: Vec<(f64, Notes)> = Vec::new();
+    // Where a candidate is not borne out: the key's own place, or where a
+    // technician could not have set it, the law, or the legal trial nearest
+    // it; a key with none of them stays as it is.
+    let fallback = |k: u8| {
+        let i = idx(k);
+        let mut near = GRID;
+        near.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+        std::iter::once(x[i]).chain(near).find(|&g| allowed(&line, k, g)).unwrap_or(x[i])
+    };
     // The best place tried so far at each key, for a display that follows.
     let best_so_far = |trials: &[(f64, Notes)]| -> Vec<(u8, f64)> {
         tk.iter()
             .map(|&k| {
                 let i = idx(k);
-                let mut best = if allowed(&line, k, x[i]) { (x[i], judge.cost(k, base) + COST_PER_MM * x[i].abs()) } else { (0.0, f64::INFINITY) };
+                let mut best = if allowed(&line, k, x[i]) { (x[i], judge.cost(k, base) + COST_PER_MM * x[i].abs()) } else { (fallback(k), f64::INFINITY) };
                 for (g, r) in trials.iter().filter(|(g, _)| *g != x[i] && allowed(&line, k, *g)) {
                     let c = judge.cost(k, r) + COST_PER_MM * g.abs() + GAIN;
                     if c < best.1 {
@@ -266,9 +292,16 @@ pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, sha
         bench.progress.set_places(best_so_far(&trials));
     }
     let (lo, hi) = bounds();
+    let cost_at = |k: u8, g: f64| -> f64 {
+        if g == x[idx(k)] {
+            judge.cost(k, base)
+        } else {
+            trials.iter().find(|t| t.0 == g).map_or(f64::INFINITY, |t| judge.cost(k, &t.1))
+        }
+    };
     let chain: Vec<(usize, Vec<(f64, f64)>)> = tk
         .iter()
-        .map(|&k| {
+        .filter_map(|&k| {
             let i = idx(k);
             // A key's own place is a candidate only where a technician could
             // give it (set by hand beyond the bounds, it is not kept).
@@ -277,13 +310,10 @@ pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, sha
                 c.push((x[i], judge.cost(k, base) + COST_PER_MM * x[i].abs()));
             }
             c.extend(trials.iter().filter(|(g, _)| *g != x[i] && allowed(&line, k, *g)).map(|(g, r)| (*g, judge.cost(k, r) + COST_PER_MM * g.abs() + GAIN)));
-            (i, c)
+            (!c.is_empty()).then_some((i, c))
         })
         .collect();
     let pick = chain_choice(&chain, smooth, 0.5 * (hi - lo));
-    // Where a candidate is not borne out: the key's own place, or the law
-    // where its own is out of bounds.
-    let fallback = |k: u8| if allowed(&line, k, x[idx(k)]) { x[idx(k)] } else { 0.0 };
     let mut cand = x;
     for (c, &j) in chain.iter().zip(&pick) {
         cand[c.0] = c.1[j].0;
@@ -296,8 +326,9 @@ pub fn treble(bench: &mut Bench, model: &PianoModel, base: &Notes, aim: Aim, sha
         let mut kept = cand;
         for &k in &tk {
             let i = idx(k);
-            if cand[i] != fallback(k) && judge.cost(k, &r) >= judge.cost(k, base) - KEEP {
-                kept[i] = fallback(k);
+            let fb = fallback(k);
+            if cand[i] != fb && judge.cost(k, &r) >= cost_at(k, fb) - KEEP {
+                kept[i] = fb;
             }
         }
         bench.progress.set_places(shown(&kept));
@@ -354,23 +385,33 @@ pub fn even_treble(model: &PianoModel, threads: usize, progress: &Progress) -> R
 mod tests {
     use super::*;
 
-    /// A trial stays where a technician could put the hammer: the law always,
-    /// ±1 mm from C7, and C8 within a real grand's 1/12 to 1/17.
+    /// A place stays where a technician could put the hammer: within the
+    /// table's ±2 mm, ±1 mm from C7, and C8 as played (the felt's clearance
+    /// included) within a real grand's 1/12 to 1/17.
     #[test]
     fn the_trials_keep_a_real_grands_range() {
         let model = PianoModel::default();
         let line = Line::of(&model, Quality::Full);
-        let c8 = idx(HIGH);
-        let beta = |mm: f64| line.beta_law[c8] + (line.hung_mm[c8] + mm) / line.length_mm[c8];
-        for k in LOW..=HIGH {
-            assert!(allowed(&line, k, 0.0), "the law at {k}");
+        for k in TREBLE_FROM..=HIGH {
+            assert!(allowed(&line, k, 0.0), "the default law at {k}");
         }
         for g in GRID {
             assert_eq!(allowed(&line, 97, g), g.abs() <= TOP_MM, "{g} mm at C#7");
-            if g != 0.0 && allowed(&line, HIGH, g) {
-                assert!((NEAREST - 1e-9..=FARTHEST_C8 + 1e-9).contains(&beta(g)), "{g} mm at C8: 1/{:.1}", 1.0 / beta(g));
+            if allowed(&line, HIGH, g) {
+                let b = line.beta(HIGH, g);
+                assert!((NEAREST - 1e-9..=FARTHEST_C8 + 1e-9).contains(&b), "{g} mm at C8: 1/{:.1}", 1.0 / b);
             }
         }
         assert!(!allowed(&line, 100, 2.0) && allowed(&line, 90, 2.0));
+        assert!(!allowed(&line, 84, 3.0) && !allowed(&line, 84, -2.5), "beyond the table's bounds below C7");
+        // A felt wide enough to push C8's contact off the capo: the trial is
+        // judged where it then strikes.
+        let mut wide = model;
+        wide.contact_width_scale = 2.5;
+        let line = Line::of(&wide, Quality::Full);
+        for g in GRID.into_iter().filter(|&g| g != 0.0) {
+            let b = line.beta(HIGH, g);
+            assert_eq!(allowed(&line, HIGH, g), (NEAREST - 1e-9..=FARTHEST_C8 + 1e-9).contains(&b) && g.abs() <= TOP_MM, "{g} mm at C8 with a wide felt: 1/{:.1}", 1.0 / b);
+        }
     }
 }
