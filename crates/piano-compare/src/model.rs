@@ -89,13 +89,16 @@ mod tests {
 
     /// The player's button hears an instrument through the bench's
     /// listening built into piano_technician; the compare tool reads the
-    /// same files from the repository. Equal on the shipped instruments,
-    /// but for the Simple page's lid, space and touch: the compare tool
-    /// keeps them, as the offline benchmark does; the strike pass's bench
-    /// leaves them out.
+    /// same files from the repository: the same text. The two loaders then
+    /// differ on purpose: the compare tool lays the bench's files over the
+    /// preset and keeps whatever else of its listening they leave (as the
+    /// offline benchmark does), the strike pass's bench puts the whole
+    /// listening back to its own (the equaliser, the room, the Simple
+    /// page's lid, space and touch). What the strike bench hears of the
+    /// compare tool's model is what it hears of the preset.
     #[test]
     fn the_bench_built_in_is_the_bench_read_from_its_files() {
-        use piano_technician::render::{bench_model, without_listening_macros};
+        use piano_technician::render::bench_model;
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for (path, text) in piano_technician::render::LISTENING {
             assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), text, "{path}");
@@ -104,14 +107,20 @@ mod tests {
             let f = f.unwrap().path();
             if f.extension().is_some_and(|e| e == "toml") {
                 let m = piano_host::load_preset(&f).unwrap();
-                assert!(without_listening_macros(with_listening(&root, m).unwrap()) == bench_model(&m).unwrap(), "{}", f.display());
+                assert!(bench_model(&with_listening(&root, m).unwrap()).unwrap() == bench_model(&m).unwrap(), "{}", f.display());
             }
         }
+        // A preset with its own listening beyond what the bench's files set.
         let mut m = piano_host::load_preset(&root.join("presets/instruments/Concert grand/concert_grand.toml")).unwrap();
         (m.macros.lid, m.macros.space, m.macros.touch) = (-1.0, 0.5, 1.0);
-        let kept = with_listening(&root, m).unwrap().macros;
-        assert_eq!((kept.lid, kept.space, kept.touch), (-1.0, 0.5, 1.0), "the compare tool keeps them");
-        let left = bench_model(&m).unwrap().macros;
-        assert_eq!((left.lid, left.space, left.touch), (0.0, 0.0, 0.0), "the strike pass's bench leaves them out");
+        m.eq.high.gain_db = 3.0;
+        m.room.tail_gain = 2.0;
+        let bench = bench_model(&PianoModel::default()).unwrap();
+        let kept = with_listening(&root, m).unwrap();
+        assert_eq!((kept.macros.lid, kept.macros.space, kept.macros.touch), (-1.0, 0.5, 1.0), "the compare tool keeps the macros");
+        assert_eq!((kept.eq.high.gain_db, kept.room.tail_gain), (3.0, 2.0), "and the equaliser and room the files leave");
+        let left = bench_model(&m).unwrap();
+        assert_eq!((left.macros.lid, left.macros.space, left.macros.touch), (0.0, 0.0, 0.0), "the strike pass's bench leaves the macros out");
+        assert_eq!((left.eq.high.gain_db, left.room.tail_gain), (bench.eq.high.gain_db, bench.room.tail_gain), "and puts back its own equaliser and room");
     }
 }
