@@ -650,6 +650,18 @@ struct Bench {
     notes: usize,
 }
 
+/// The instrument as the pianist hears it, without the recording chain
+/// after the microphones: the output equaliser off. It is not part of the
+/// piano and the seated pianist does not hear it: an EQ bell left in a
+/// preset moved F4's loudness against its neighbours by 1.7 phons, more than
+/// the fit's floor, and the retouch would mend the piano for it. (The
+/// output limiter is the live host's, piano-control, and never acts on
+/// these offline renders.)
+fn without_recording_chain(mut m: PianoModel) -> PianoModel {
+    m.eq.enabled = 0.0;
+    m
+}
+
 /// `base` with the tables `x`.
 fn with_tables(base: &PianoModel, x: &Values) -> PianoModel {
     let mut m = *base;
@@ -668,7 +680,7 @@ fn merged(res: &Results, loud: Vec<((u8, u8), f64)>) -> Meas {
 
 impl Bench {
     fn new(base: PianoModel, root: &Path, quality: Quality, layers: Vec<u8>, threads: usize) -> Result<Self, String> {
-        let player = piano_host::load_listening(&root.join(PLAYER), &base)?;
+        let player = without_recording_chain(piano_host::load_listening(&root.join(PLAYER), &base)?);
         let (pa, notes) = calibrate(&player, quality, threads);
         eprintln!("retouch: loudness at the player, {:.1} Pa per unit of the output ({CALIBRATION_SPL} dB SPL at C4-B5, ff)", pa);
         Ok(Self { base, player, pa, quality, layers, threads, renders: 0, notes })
@@ -1804,6 +1816,16 @@ mod tests {
         let obj = Objective::new(Target::Match, &model, &reference, &[8, 13], &[8, 13], &HashSet::new());
         assert!(!obj.fitted(idx(61)) && obj.fitted(idx(60)));
         assert!((0..N).all(|i| Objective::new(Target::Even, &model, &Meas::new(), &[8, 13], &[8, 13], &HashSet::new()).fitted(i)));
+    }
+
+    #[test]
+    fn the_player_hears_no_recording_chain() {
+        let mut m = PianoModel::default();
+        m.eq.enabled = 1.0;
+        let p = without_recording_chain(m);
+        assert!(!p.eq.is_on());
+        // Nothing else moves.
+        assert_eq!(PianoModel { eq: m.eq, ..p }, m);
     }
 
     #[test]

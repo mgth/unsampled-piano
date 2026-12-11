@@ -2,7 +2,7 @@
 //! (ISO 532-1:2017, method for stationary sounds, free field).
 //!
 //! This is a port of `loudness_zwst_freq` from MoSQITo 1.2.1
-//! (https://github.com/Eomys/MoSQITo, Copyright Eomys, Apache License 2.0,
+//! (<https://github.com/Eomys/MoSQITo>, Copyright Eomys, Apache License 2.0,
 //! whose text is in `crates/piano-compare/LICENSE-MoSQITo-Apache-2.0`),
 //! with the pieces it calls: the third-octave synthesis of `noct_synthesis`
 //! (third-order Butterworth band filters applied to a fine spectrum),
@@ -13,10 +13,13 @@
 //! Two places differ from MoSQITo on purpose:
 //! - The fine spectrum is the exact RMS spectrum of the segment (real FFT, no
 //!   window, scaled so that the bin powers sum to the mean square of the
-//!   signal, Parseval). MoSQITo's `comp_spectrum` applies a Hann window
-//!   normalised by its sum and multiplies by 1.42, which over-reads the power
-//!   of every sound by 1.8 dB (a 40 dB SPL 1 kHz tone gives 1.16 sone instead
-//!   of 1). Fed the same spectrum, the two give the same loudness.
+//!   signal, Parseval; a segment cut from a longer sound is tapered first,
+//!   [`taper`]). MoSQITo's `comp_spectrum` applies a Hann window normalised
+//!   by its sum and multiplies by 1.42: a steady sound's power reads 1.8 dB
+//!   high (a 40 dB SPL 1 kHz tone gives 1.16 sone instead of 1), and a
+//!   decaying one's is off by an amount that depends on its envelope (the
+//!   Hann window weighs the segment's middle, not its start). Fed the same
+//!   spectrum, the two give the same loudness.
 //! - The equal-loudness correction of the bands below 315 Hz picks the level
 //!   range as ISO 532-1's reference program does (the last range applies to
 //!   every level above the seventh). MoSQITo's vectorised version applies no
