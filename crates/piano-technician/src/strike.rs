@@ -365,6 +365,40 @@ fn notes_expected(base_keys: usize, layers: usize) -> usize {
     (base_keys + (GRID.len() + 2) * treble) * layers
 }
 
+/// What [`even_treble`] hears of an instrument, to tell whether two
+/// instruments get the same places: the instrument as the bench hears it
+/// ([`bench_model`]) less what plays no part in its renders. The per-key
+/// tables are kept at the keys it renders (C6 less the trend's five keys,
+/// to C8), the strike table only below C6 (the treble's places are what
+/// the pass sets); the unison's also at the undamped keys, whose strings
+/// answer the notes rendered. The host's limiter (not in the renders) and
+/// the una corda (never pressed) are left out.
+pub fn even_inputs(model: &PianoModel) -> Result<PianoModel, String> {
+    let mut m = bench_model(model)?;
+    let d = PianoModel::default();
+    m.limiter = d.limiter;
+    m.limiter_ceiling_db = d.limiter_ceiling_db;
+    m.una_corda_softening = d.una_corda_softening;
+    m.una_corda_shift = d.una_corda_shift;
+    let free = m.with_macros().damper.highest_note.saturating_add(1);
+    let rendered = |k: u8| (TREBLE_FROM - SPAN as u8..=HIGH).contains(&k);
+    let t = &mut m.technician;
+    for k in LOW..=HIGH {
+        if !rendered(k) {
+            t.voicing.set(k, 0.0);
+            t.blow.set(k, 0.0);
+            t.strike.set(k, 0.0);
+            if k < free {
+                t.unison.set(k, 0.0);
+            }
+        }
+        if k >= TREBLE_FROM {
+            t.strike.set(k, 0.0);
+        }
+    }
+    Ok(m)
+}
+
 /// The player's pass: the treble of `model` (as edited, whatever its
 /// listening) evened on the bench, from the law: the treble's places are
 /// put back to the hung law first, so that the outcome depends on the
@@ -376,20 +410,6 @@ fn notes_expected(base_keys: usize, layers: usize) -> usize {
 /// preset with its treble at the law. The strike table below C6 is kept.
 /// On `threads` threads at the lowest priority; stops between two notes
 /// when `progress.cancel` is set.
-/// What [`even_treble`] hears of an instrument: the instrument as the bench
-/// hears it ([`bench_model`]), its strike table kept only at the keys below
-/// C6 whose renders the trend reads (the treble's places are what the pass
-/// sets, and the keys further down it never renders). Two instruments alike
-/// in this get the same places.
-pub fn even_inputs(model: &PianoModel) -> Result<PianoModel, String> {
-    let mut m = *model;
-    m.technician.strike = KeyTable::FLAT;
-    for k in TREBLE_FROM - SPAN as u8..TREBLE_FROM {
-        m.technician.strike.set(k, model.technician.strike.at(k));
-    }
-    bench_model(&m)
-}
-
 pub fn even_treble(model: &PianoModel, threads: usize, progress: &Progress) -> Result<Placed, String> {
     let bench_m = bench_model(model)?;
     let keys: Vec<u8> = (TREBLE_FROM - SPAN as u8..=HIGH).collect();
@@ -421,6 +441,26 @@ mod tests {
         let mut b5 = base;
         b5.technician.strike.set(TREBLE_FROM - 1, 0.5);
         assert!(!same(&b5), "a key the trend reads");
+        // Inputs it does not render.
+        let mut m = base;
+        m.technician.blow.set(60, 0.5);
+        m.technician.voicing.set(60, 0.5);
+        m.technician.unison.set(60, 0.5);
+        m.limiter = 0.0;
+        m.limiter_ceiling_db = -6.0;
+        m.una_corda_softening = 0.2;
+        assert!(same(&m), "C4's tables, the limiter, the una corda");
+        // Inputs it does.
+        let mut c6 = base;
+        c6.technician.voicing.set(TREBLE_FROM, 0.1);
+        assert!(!same(&c6), "a rendered key's voicing");
+        let free = base.damper.highest_note + 1;
+        let mut ringing = base;
+        ringing.damper.highest_note = TREBLE_FROM - SPAN as u8 - 4;
+        let (lower, mut detuned) = (ringing, ringing);
+        detuned.technician.unison.set(TREBLE_FROM - SPAN as u8 - 2, 0.5);
+        assert!(even_inputs(&lower).unwrap() != even_inputs(&detuned).unwrap(), "an undamped string's unison, below the keys rendered");
+        assert!(free > TREBLE_FROM - SPAN as u8, "the default's undamped strings are all rendered");
     }
 
     /// A place stays where a technician could put the hammer: within the

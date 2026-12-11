@@ -60,6 +60,17 @@ fn treble(m: &PianoModel) -> Vec<f64> {
     (TREBLE_FROM..=HIGH).map(|n| m.technician.strike.at(n)).collect()
 }
 
+/// A label wrapped within what is visible of the page: other controls of
+/// the page may make it wider than the window, and it scrolls sideways.
+fn wrapped(ui: &mut Ui, text: RichText) -> egui::Rect {
+    let width = (ui.clip_rect().right() - ui.cursor().left()).max(160.0);
+    ui.allocate_ui(egui::vec2(width, 0.0), |ui| {
+        ui.set_max_width(width);
+        ui.add(egui::Label::new(text).wrap()).rect
+    })
+    .inner
+}
+
 /// The strike table's description.
 fn strike_table() -> &'static KeyTable {
     piano_params::KEY_TABLES.iter().find(|t| t.name == "strike").expect("the strike table")
@@ -96,10 +107,10 @@ impl EvenPass {
         if self.job.is_none()
             && let Some(s) = &self.said
         {
-            ui.add(egui::Label::new(RichText::new(s).weak()).wrap());
+            wrapped(ui, RichText::new(s).weak());
         }
         if self.job.is_none() && self.stale(model) {
-            ui.label(RichText::new("The instrument has changed since the treble was evened: run it again to follow it.").weak().italics());
+            wrapped(ui, RichText::new("The instrument has changed since the treble was evened: run it again to follow it.").weak().italics());
         }
     }
 
@@ -270,5 +281,26 @@ mod tests {
         pass.finish(&mut control);
         assert_eq!(control.model().technician.strike.at(100), 0.0);
         assert_eq!(pass.said.as_deref(), Some("Stopped: nothing set."));
+    }
+
+    /// The pass's message stays within the window when other controls of
+    /// the page make it wider (the player's narrowest window, 760 px).
+    #[test]
+    fn the_message_wraps_within_the_window() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 760.0));
+        let mut shown = egui::Rect::NOTHING;
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let text = "4 of 25 keys placed off the law; the treble's unevenness 476 → 245 (81 s). At the 2 mm bound: C#6, D#6, F#6, G6 (more than a hammer's place mends). ".repeat(2);
+        ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                egui::ScrollArea::both().show(ui, |ui| {
+                    ui.allocate_space(egui::vec2(1500.0, 20.0));
+                    shown = wrapped(ui, RichText::new(&text));
+                });
+            });
+        })
+        .drop_without_applying_deltas();
+        assert!(shown.right() <= screen.right() && shown.height() > 20.0, "{shown:?}");
     }
 }

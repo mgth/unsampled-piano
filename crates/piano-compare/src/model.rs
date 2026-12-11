@@ -32,10 +32,11 @@ pub struct ModelSpec {
     pub release_dir: PathBuf,
 }
 
-/// An instrument as the bench hears it: the Simple page's lid, space and
-/// touch left out, [`LISTENING`] laid over it.
-pub fn with_listening(root: &Path, model: PianoModel) -> Result<PianoModel, String> {
-    let mut model = piano_technician::render::without_listening_macros(model);
+/// An instrument as the bench hears it: [`LISTENING`] laid over it, as the
+/// offline benchmark lays it (tools/bench.py), the Simple page's macros
+/// kept. (The strike pass renders [`piano_technician::render::bench_model`],
+/// which leaves out the lid, space and touch.)
+pub fn with_listening(root: &Path, mut model: PianoModel) -> Result<PianoModel, String> {
     for l in LISTENING {
         model = piano_host::load_listening(&root.join(l), &model)?;
     }
@@ -98,9 +99,7 @@ mod tests {
         for f in std::fs::read_dir(root.join("presets/instruments/Concert grand")).unwrap() {
             let f = f.unwrap().path();
             if f.extension().is_some_and(|e| e == "toml") {
-                let mut m = piano_host::load_preset(&f).unwrap();
-                m.macros.lid = 1.0;
-                m.macros.touch = -1.0;
+                let m = piano_host::load_preset(&f).unwrap();
                 assert!(with_listening(&root, m).unwrap() == piano_technician::render::bench_model(&m).unwrap(), "{}", f.display());
             }
         }
