@@ -441,6 +441,25 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
     } else {
         None
     };
+    // Where a strut beside its key's strings comes down onto the plate,
+    // past their bridge (see [`LAND`]): the two from the node aim at it,
+    // so that they land beside their unisons, clear of their rear strings
+    // and hitch pins, as from the bar (the node lies nearly on the strings
+    // where they cross).
+    let landing = |place: Strut| {
+        let m = match place {
+            Strut::Beside(m, _) | Strut::Below(m) => m,
+        };
+        let (_, bp, u, l) = line(m);
+        let (p0, _) = strut_line(place);
+        let rear = (hitch_length(&board, bp, u, rear_wanted(sb, m, l)) - RAIL_FRONT).max(BRIDGE_CLEAR) + LAND;
+        along(p0, u, (bp.0 - p0.0) * u.0 + (bp.1 - p0.1) * u.1 + rear)
+    };
+    let aim = |from: (f64, f64), to: (f64, f64)| {
+        let d = (to.0 - from.0).hypot(to.1 - from.1).max(1e-9);
+        ((to.0 - from.0) / d, (to.1 - from.1) / d)
+    };
+    let arms = [Strut::Beside(main - 1, false), Strut::Beside(main, true)];
     // The struts that leave the bar over the bass strings, as far as their
     // bridges: beside the lowest; the stem and the two parting from its
     // node, or without one the two either side of the break from the bar.
@@ -455,12 +474,12 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
             Some((start, w, at)) => {
                 let n = along(start, w, at);
                 v.push((start, w, at));
-                for m in [main - 1, main] {
-                    let u = line(m).2;
+                for (place, m) in arms.into_iter().zip([main - 1, main]) {
+                    let u = aim(n, landing(place));
                     v.push((n, u, to_bridge(n, u, m)));
                 }
             }
-            None => v.extend([from_bar(Strut::Beside(main - 1, false), main - 1), from_bar(Strut::Beside(main, true), main)]),
+            None => v.extend(arms.into_iter().zip([main - 1, main]).map(|(place, m)| from_bar(place, m))),
         }
         v
     } else {
@@ -561,6 +580,8 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
                 Some((s0, w, at)) => along(s0, w, at),
                 None => at_bar,
             };
+            // Its way: along its strings, or from the node to its landing.
+            let way = if arm.is_some() { aim(start, landing(place)) } else { u };
             // Its underside where it starts: the bar's top less its depth
             // (their tops flush), at the stem's start for those from its node.
             let lo0 = match arm {
@@ -580,21 +601,21 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
             }
             let mut skip = 0.0;
             while !ok(start) && skip < 1.0 {
-                start = along(start, u, 0.005);
+                start = along(start, way, 0.005);
                 skip += 0.005;
             }
             let mut t = 0.0;
-            while t < 4.0 && ok(along(start, u, t + 0.005)) {
+            while t < 4.0 && ok(along(start, way, t + 0.005)) {
                 t += 0.005;
             }
             // Over its bridge, then down onto the plate just behind it.
-            let on = |p: (f64, f64)| (p.0 - start.0) * u.0 + (p.1 - start.1) * u.1;
+            let on = |p: (f64, f64)| (p.0 - start.0) * way.0 + (p.1 - start.1) * way.1;
             let bridge = on(bp);
             // Level over the dampers' heads it crosses until past the last.
-            let past = if matches!(rise, Rise::Bass) { over_heads(start, u, bridge).1 } else { 0.0 };
+            let past = if matches!(rise, Rise::Bass) { over_heads(start, way, bridge).1 } else { 0.0 };
             let land = on(along(bp, u, (hitch_length(&board, bp, u, rear_wanted(sb, m, l)) - RAIL_FRONT).max(BRIDGE_CLEAR) + LAND)).min(t);
             // (Flaring where it leaves the bar, not where it leaves the node.)
-            (land >= 0.06 && land > bridge + PAST_BRIDGE + 0.01).then_some((start, u, land, bridge, skip == 0.0 && arm.is_none(), rise, past, lo0))
+            (land >= 0.06 && land > bridge + PAST_BRIDGE + 0.01).then_some((start, way, land, bridge, skip == 0.0 && arm.is_none(), rise, past, lo0))
         })
         .collect();
     let mut struts = struts;
