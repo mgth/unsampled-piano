@@ -3488,7 +3488,10 @@ mod tests {
         // bar (the bar then straight to the wall, cut back to the rim); and
         // on the Concert grand with its outline's front treble corner drawn
         // 12 mm in towards the bass, past C8's strings: the wall over the
-        // pin block, which is the case's, still 5 cm from C8's bushings.
+        // pin block, which is the case's, still 5 cm from C8's bushings. And
+        // with no inner rim and that corner drawn in 4 mm, C8's pins too
+        // near the wall for a rim: none, the bar (with its capo bar) still
+        // out past C8's strings to [`WALL`] off the wall, and the plate.
         let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
         let concert = piano_host::load_preset(&preset).unwrap();
         let mut thin = concert.clone();
@@ -3499,7 +3502,11 @@ mod tests {
         let sb = drawn_in.soundboard.as_mut().unwrap();
         let k = sb.outline.iter().enumerate().min_by(|a, b| (a.1 .0 + a.1 .1).total_cmp(&(b.1 .0 + b.1 .1))).unwrap().0;
         sb.outline[k].1 += 0.012 / sb.b;
-        for (i, m) in [PianoModel::default(), concert, thin, bare, drawn_in].into_iter().enumerate() {
+        let mut crowded = thin.clone();
+        let sb = crowded.soundboard.as_mut().unwrap();
+        sb.outline[k].1 += 0.004 / sb.b;
+        for (i, m) in [PianoModel::default(), concert, thin, bare, drawn_in, crowded].into_iter().enumerate() {
+            let none = i == 5;
             let narrow = i == 2 || i == 3;
             let s = build(&m, None, &Options { lid: false, case: false, mics: false, ..options() });
             let sb = m.soundboard.clone().unwrap().resolved();
@@ -3524,7 +3531,26 @@ mod tests {
             // The rim: iron over the plate (not the plate itself, half a
             // millimetre over the pin block) along the wall, among the pins.
             let rim: Vec<_> = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.002 && p.1 < face + 0.012 && p.0 < last_row).collect();
-            assert!(!rim.is_empty(), "piano {i}: no rim along the treble wall");
+            assert!(rim.is_empty() == none, "piano {i}: a rim along the treble wall: {}", !rim.is_empty());
+            if none {
+                // The plate's edge and the bar's end [`WALL`] off the wall,
+                // past C8's strings, and nothing raised there.
+                let out = face + 0.004;
+                let stray: Vec<_> = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.002 && p.0 > case_front && p.0 < last_row && p.1 < c8.1 - 0.005).collect();
+                assert!(stray.is_empty(), "piano {i}: iron raised between the wall and C8's strings, at {:?}", stray[0]);
+                let high = |p: &&(f64, f64, f64)| p.2 > PIN_BLOCK_TOP + 0.03 && p.0 > last_row;
+                let back = pts.iter().filter(high).filter(|p| (c8.1..c8.1 + 0.01).contains(&p.1)).map(|p| p.0).fold(f64::MIN, f64::max);
+                let bar_end = pts.iter().filter(high).filter(|p| p.0 > back - 0.004 && p.1 < c8.1 + 0.01).map(|p| p.1).fold(f64::MAX, f64::min);
+                let outer = c8.1 - (m.note(108).strings as f64 - 1.0) / 2.0 * unison_gap(&m, 108);
+                assert!((bar_end - out).abs() < 0.0005 && bar_end < outer - 0.001, "piano {i}: the bar ends {:.2} mm from 4 mm off the wall (inwards +), {:.2} mm past C8's outer string", (bar_end - out) * 1e3, (outer - bar_end) * 1e3);
+                // Nothing of it past its end, its capo bar's nose included
+                // (over the front duplex's bearing bars, which are not
+                // the plate's).
+                let duplex_top = ends[87].2 + DUPLEX_RISE;
+                let past: Vec<_> = pts.iter().filter(|p| p.0 > last_row && p.1 < bar_end - 0.0002 && p.2 > duplex_top + 0.001).collect();
+                assert!(past.is_empty(), "piano {i}: iron past the bar's end, at {:?}", past[0]);
+                continue;
+            }
             let (out, inn) = rim.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
             let front = rim.iter().map(|p| p.0).fold(f64::MAX, f64::min);
             let (gap, clear, width) = ((out - face) * 1e3, (room - inn) * 1e3, (inn - out) * 1e3);
