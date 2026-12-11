@@ -395,6 +395,20 @@ mod tests {
         }
     }
 
+    /// A capo bar set to start below C4, by an edit, an old mapping or a
+    /// preset, reads back from C4, the key the model uses; above, as set.
+    #[test]
+    fn the_capo_bar_starts_from_c4() {
+        let m = piano_core::params::PianoModel::default();
+        for (set, read) in [(44.0, 60.0), (21.0, 60.0), (74.0, 74.0)] {
+            let m = crate::set(&m, "frame.capo_from", crate::Value::Float(set)).unwrap();
+            assert_eq!(crate::get(&m, "frame.capo_from").map(|v| v.as_f64()), Some(read));
+            assert_eq!(m.frame.capo_lowest() as f64, read);
+        }
+        let reg = crate::Registry::new();
+        assert_eq!(reg.get("frame.capo_from").unwrap().meta.min, piano_core::structure::CAPO_LOWEST as f64);
+    }
+
     /// The sections' lowest keys can be set over the keyboard with the
     /// standard controls, and their gaps in millimetres.
     #[test]

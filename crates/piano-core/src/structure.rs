@@ -71,7 +71,7 @@ pub struct FrameParams {
     /// that key ([`Self::capo_lowest`]).
     #[cfg_attr(feature = "serde", serde(default))]
     pub capo_bar: bool,
-    #[cfg_attr(feature = "serde", serde(default = "capo_from"))]
+    #[cfg_attr(feature = "serde", serde(default = "capo_from", deserialize_with = "capo_from_held"))]
     pub capo_from: u8,
     /// The front duplex sounds: under the capo bar a string runs on, stiff
     /// and in one piece, to its bearing bar, and the short length in
@@ -118,15 +118,22 @@ fn duplex_loss() -> f64 {
     FrameParams::GRAND_2M.duplex_loss
 }
 
-#[cfg(feature = "serde")]
 /// The lowest key a capo bar may start from: C4, a margin under every real
 /// piano's (about C5 up; D5 on a Steinway D). No piano has one over the
 /// bass or the tenor, where the frame's front bar could not both rest on
 /// its nose and clear the dampers.
 pub const CAPO_LOWEST: u8 = 60;
 
+#[cfg(feature = "serde")]
 fn capo_from() -> u8 {
     FrameParams::GRAND_2M.capo_from
+}
+
+/// `capo_from` as read (a preset, an edit, a restored state): from
+/// [`CAPO_LOWEST`] up, so that what is shown is the key the model uses.
+#[cfg(feature = "serde")]
+fn capo_from_held<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    <u8 as serde::Deserialize>::deserialize(d).map(|k| k.max(CAPO_LOWEST))
 }
 
 impl Default for FrameParams {
