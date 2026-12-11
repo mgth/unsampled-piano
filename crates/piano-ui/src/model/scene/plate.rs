@@ -122,8 +122,12 @@ const RIDGE_SHORT: f64 = 0.09;
 /// D 280 (photographs from above; the D 280's at 0.6 mm a pixel, read off
 /// its keyboard) the plate's raised rim runs along the treble wall from the
 /// capo bar to the front edge, some 7 mm wide (± 3), C8's strings 4.5 cm
-/// inside it. Drawn as wide as a ridge, [`WALL`] off the wall, both
-/// given up to the room C8's pins leave (their bushings and strings
+/// inside its outer side. Drawn as wide as a ridge, [`WALL`] off the case's
+/// wall over the pin block (the outer rim's face, the inner rim's
+/// thickness outside the board's outline), the plate carried out to it
+/// over the inner rim and the bar's treble end with it: C8's strings 6.3
+/// cm inside it on the Concert grand. Both given up to the room C8's pins
+/// leave, where a case leaves little (their bushings and strings
 /// [`RIM_CLEAR`] clear): nearer the wall, down to [`RIM_GAP`], then
 /// narrower, down to [`RIM_MIN`], under which it is left out.
 const RIM_GAP: f64 = 0.001;
@@ -284,7 +288,11 @@ fn bridged(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Mesh {
 }
 
 /// The plate over a grand's strings with their `ends`, in `c`.
-pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds], case_front: f64, c: Color32) {
+/// `pins` are its tuning pins ([`tuning_pins`]), `wall_in` how far outside
+/// the board's outline the case's wall stands over the pin block
+/// ([`rim_inner`]).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds], pins: &[TuningPin], case_front: f64, wall_in: f64, c: Color32) {
     let place = b.place;
     let at = |x: f64, y: f64, z: f64| place.at(x, y, z);
     // (Over a built board's bridges, as high as its strings are on them.)
@@ -375,6 +383,41 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
     let (y_lo, y_hi) = board.iter().fold((f64::MAX, f64::MIN), |(a, z), p| (a.min(p.1), z.max(p.1)));
     let (wall_lo, wall_hi) = (y_lo + WALL, y_hi - WALL);
     let capo: Vec<u8> = (21..=108u8).filter(|&m| model.frame.capo(m)).collect();
+    // The plate's rim along the treble wall (see [`RIM_GAP`]): the case's
+    // wall over the pin block, `wall_in` outside the board's outline (the
+    // outer rim's face), from the plate's front edge back to C8's strings'
+    // end, and the way in; the room the tuning pins beside it leave (their
+    // bushings, and their strings from the pins to their holes); the rim's
+    // middle line (a point on it, its direction, the way in), its width,
+    // and how far in from the wall's face its outer side stands.
+    let c8 = line(108).0;
+    let wall_at = |x: f64| {
+        let p = (x, c8.1);
+        let r = reach(&case, p, (0.0, -1.0));
+        (r < 1.0).then(|| along(p, (0.0, -1.0), r))
+    };
+    let rim = match (grand, wall_at(case_front + 0.006), wall_at(c8.0)) {
+        (true, Some(e0), Some(e1)) => {
+            let l = (e1.0 - e0.0).hypot(e1.1 - e0.1).max(1e-9);
+            let u = ((e1.0 - e0.0) / l, (e1.1 - e0.1) / l);
+            let n = if (c8.0 - e0.0) * -u.1 + (c8.1 - e0.1) * u.0 >= 0.0 { (-u.1, u.0) } else { (u.1, -u.0) };
+            let f0 = (e0.0 - n.0 * wall_in, e0.1 - n.1 * wall_in);
+            let (on, depth) = (|q: (f64, f64)| (q.0 - f0.0) * u.0 + (q.1 - f0.1) * u.1, |q: (f64, f64)| (q.0 - f0.0) * n.0 + (q.1 - f0.1) * n.1);
+            let room = pins
+                .iter()
+                .filter(|p| (-0.01..=l + 0.01).contains(&on(p.at)) || (-0.01..=l + 0.01).contains(&on(p.hole)))
+                .map(|p| (depth(p.at) - PIN_BUSH_R).min(depth(p.hole)))
+                .fold(f64::MAX, f64::min)
+                - RIM_CLEAR;
+            let w = RIDGE_W.min(room - RIM_GAP);
+            (w >= RIM_MIN).then(|| {
+                let out = (room - w).min(WALL);
+                let mid = out + w / 2.0;
+                ((f0.0 + n.0 * mid, f0.1 + n.1 * mid), u, n, w, out)
+            })
+        }
+        _ => None,
+    };
     let under = |m: u8| ends[(m - 21) as usize].2 + BAR_OVER;
     let bar_xy: Vec<(f64, f64)> = if grand {
         let d0 = BAR_BASS.min(0.5 * (strike.at(ends[0].0 .1) - ends[0].0 .0)).max(BAR_TREBLE);
@@ -407,8 +450,13 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
             .collect();
         pts.push(end);
         pts.extend(nose.iter().skip(1));
-        if pts[pts.len() - 1].0 > wall_lo + 1e-4 {
-            pts.push((wall_lo, pts[pts.len() - 1].1));
+        // (Out to the rim along the treble wall, where there is one.)
+        let far = rim.map_or(wall_lo, |(m0, u, n, w, _)| {
+            let s = (c8.0 - m0.0) / u.0;
+            m0.1 + u.1 * s - n.1 * w / 2.0
+        });
+        if pts[pts.len() - 1].0 > far + 1e-4 {
+            pts.push((far, pts[pts.len() - 1].1));
         }
         pts
     } else {
@@ -752,7 +800,7 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
                     let t = k as f64 / 4.0;
                     let (x, y) = along(start, u, -len * t);
                     let top = bar_top + (PIN_BLOCK_TOP + RIDGE_FRONT - bar_top) * t * (2.0 - t);
-                    (at(x, y, (lo + top) / 2.0), ((top - lo) / 2.0) as f32, (w / 2.0) as f32, (0.003f64).min(w / 2.0 - 1e-4) as f32)
+                    (at(x, y, (lo + top) / 2.0), ((top - lo) / 2.0) as f32, (w / 2.0) as f32, if w >= RIDGE_W { 0.003f32 } else { (0.003f64).min(w / 2.0 - 1e-4) as f32 })
                 })
                 .collect();
             b.sweep(&rings, side, c);
@@ -767,36 +815,28 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
                 ridge(start, u, len, RIDGE_W);
             }
         }
-        // The plate's rim along the treble wall (see [`RIM_GAP`]): the
-        // wall's line from the plate's front edge to the bar's back,
-        // where C8's strings run beside it, and the way in.
-        let c8 = line(108).0;
-        let wall_at = |x: f64| {
-            let p = (x, c8.1);
-            let r = reach(&case, p, (0.0, -1.0));
-            (r < 1.0).then(|| along(p, (0.0, -1.0), r))
-        };
-        if let (Some(w0), Some(w1)) = (wall_at(case_front + 0.006), wall_at(bar_x(c8.1) + BAR_W / 2.0)) {
-            let l = (w1.0 - w0.0).hypot(w1.1 - w0.1).max(1e-9);
-            let u = ((w1.0 - w0.0) / l, (w1.1 - w0.1) / l);
-            let n = if (c8.0 - w0.0) * -u.1 + (c8.1 - w0.1) * u.0 >= 0.0 { (-u.1, u.0) } else { (u.1, -u.0) };
-            let (on, depth) = (|q: (f64, f64)| (q.0 - w0.0) * u.0 + (q.1 - w0.1) * u.1, |q: (f64, f64)| (q.0 - w0.0) * n.0 + (q.1 - w0.1) * n.1);
-            // The room the tuning pins beside it leave: their bushings,
-            // and their strings from the pins to their holes.
-            let room = tuning_pins(model, sb, ends)
-                .iter()
-                .filter(|p| (-0.01..=l + 0.01).contains(&on(p.at)) || (-0.01..=l + 0.01).contains(&on(p.hole)))
-                .map(|p| (depth(p.at) - PIN_BUSH_R).min(depth(p.hole)))
-                .fold(f64::MAX, f64::min)
-                - RIM_CLEAR;
-            let w = RIDGE_W.min(room - RIM_GAP);
-            if w >= RIM_MIN {
-                let off = (room - w).min(WALL) + w / 2.0;
-                let start = meet((w0.0 + n.0 * off, w0.1 + n.1 * off), u);
-                let len = ((start.0 - case_front - 0.006) / u.0).max(0.0);
-                if len >= 0.02 {
-                    ridge(start, u, len, w);
+        // The plate's rim along the treble wall (see [`RIM_GAP`]), from
+        // the bar to the plate's front edge, on the plate carried out from
+        // the pin block over the inner rim to the rim's outer side, from
+        // the plate's front edge to the bar's back.
+        if let Some((m0, u, n, w, out)) = rim {
+            let start = meet(m0, u);
+            let len = ((start.0 - case_front) / u.0).max(0.0);
+            if len >= 0.02 {
+                ridge(start, u, len, w);
+            }
+            let f0 = (m0.0 - n.0 * (out + w / 2.0), m0.1 - n.1 * (out + w / 2.0));
+            let (s0, s1) = ((case_front - f0.0) / u.0, (bar_x(start.1) + BAR_W / 2.0 - f0.0) / u.0);
+            // (Onto the pin block by 2 mm, over it by half a millimetre.)
+            let (d0, d1) = (out, wall_in + 0.002);
+            if d1 > d0 + 1e-4 && s1 > s0 {
+                let p = |s: f64, d: f64| (f0.0 + u.0 * s + n.0 * d, f0.1 + u.1 * s + n.1 * d);
+                let mut strip = vec![p(s0, d0), p(s1, d0), p(s1, d1), p(s0, d1)];
+                if signed_area(&strip) < 0.0 {
+                    strip.reverse();
                 }
+                let tris = triangulate(&strip);
+                b.prism(&strip, &[(0, 4)], &tris, (PIN_BLOCK_TOP - 0.001, PIN_BLOCK_TOP + 0.0005), &at, c);
             }
         }
     } else {

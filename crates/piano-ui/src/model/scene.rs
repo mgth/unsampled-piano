@@ -428,6 +428,13 @@ const U_RIM_FRONT: f64 = 0.015;
 /// thickness, the rest is the inner rim under the board's glued edge
 /// (makers give 22–29 mm outer, 38–54 mm inner).
 const OUTER_RIM: f64 = 0.025;
+/// How far outside the board's outline a grand's case wall stands over
+/// the pin block: the inner rim's thickness, the outer rim's face (none on
+/// an upright).
+pub(super) fn rim_inner(model: &PianoModel, vertical: bool) -> f64 {
+    let t = if model.rim.enabled { model.rim.thickness } else { 0.02 };
+    if vertical { 0.0 } else { t - t.min(OUTER_RIM) }
+}
 /// The name on a grand's fallboard: its middle's height above the keys.
 /// The fallboard shut: its top's height above the keys at the name board
 /// and over their front, its thickness, its front edge's radius, the lip's
@@ -2333,7 +2340,7 @@ pub fn build_layer(model: &PianoModel, live: Option<&Live>, o: &Options, layer: 
     // A grand's outer rim alone rises to the lid; the inner one inside it
     // stops under the board, whose glued edge covers it, and under the pin
     // block's ends in front of the board.
-    let inner = if vertical { 0.0 } else { t - t.min(OUTER_RIM) };
+    let inner = rim_inner(model, vertical);
     let n = outline.len();
     let front = front_edge(&outline, &sb);
     let (mut across_lo, mut across_hi) = (0.0, sb.b);
@@ -2653,7 +2660,7 @@ pub fn build_layer(model: &PianoModel, live: Option<&Live>, o: &Options, layer: 
         b.mat = Material::Iron;
         // (Long to work out: not when it is not drawn.)
         if b.draw {
-            plate::plate(&mut b, model, &sb, &ends, case_front, if lit_frame { sketches::HIGHLIGHT } else { IRON });
+            plate::plate(&mut b, model, &sb, &ends, &pins, case_front, inner, if lit_frame { sketches::HIGHLIGHT } else { IRON });
         }
         b.mat = Material::Paint;
         // Labelled at its tail, the farthest point from the keyboard.
@@ -3470,70 +3477,55 @@ mod tests {
 
     #[test]
     fn the_plates_rim_runs_beside_c8_clear_of_its_pins() {
-        // In front of the bar, on the default grand and the Concert grand
-        // (whose C8 stands 9 mm from the treble wall): the plate's rim
-        // between C8's pins and the treble wall, and nothing of the plate
-        // over the bushings of the top section's tuning pins nor over
-        // their strings among the pins.
+        // In front of the bar, along the treble wall: the plate's rim, its
+        // outer side 1 to 4 mm off the case's wall (the outer rim's face)
+        // and its inner side 1 mm clear of the tuning pins' bushings and
+        // strings at least, from the plate's front edge to the bar, which
+        // reaches it. On the default grand and the Concert grand, where it
+        // has its full width 4 mm off the wall; and on the Concert grand
+        // with a rim no thicker than its outer rim, the wall then 7 mm from
+        // C8's nearest bushing, where it gives way.
         let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
-        for (i, m) in [PianoModel::default(), piano_host::load_preset(&preset).unwrap()].into_iter().enumerate() {
+        let concert = piano_host::load_preset(&preset).unwrap();
+        let mut thin = concert.clone();
+        thin.rim.thickness = OUTER_RIM;
+        for (i, m) in [PianoModel::default(), concert, thin].into_iter().enumerate() {
             let s = build(&m, None, &Options { lid: false, case: false, mics: false, ..options() });
             let sb = m.soundboard.clone().unwrap().resolved();
             let hx = hammer_x(&m, &sb);
             let ends: Vec<_> = (21..=108u8).map(|k| string_ends(&m, &sb, hx, k)).collect();
             let pins = tuning_pins(&m, &sb, &ends);
-            // Plate x along, y across (world x is −y, world y is x).
-            let iron = rgba(IRON, 1.0);
-            let tops: Vec<[(f32, f32); 3]> = s
-                .tris
-                .chunks(3)
-                .filter(|t| t.iter().all(|v| v.color == iron) && t.iter().any(|v| v.pos[2] as f64 > PIN_BLOCK_TOP + 0.002))
-                .map(|t| [0, 1, 2].map(|k| (t[k].pos[1], -t[k].pos[0])))
-                .collect();
-            let covers = |q: (f64, f64)| {
-                let q = (q.0 as f32, q.1 as f32);
-                tops.iter().any(|t| {
-                    let d = (t[1].0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (t[1].1 - t[0].1);
-                    if d.abs() < 1e-10 {
-                        return false;
-                    }
-                    let b1 = ((q.0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (q.1 - t[0].1)) / d;
-                    let b2 = ((t[1].0 - t[0].0) * (q.1 - t[0].1) - (q.0 - t[0].0) * (t[1].1 - t[0].1)) / d;
-                    b1 >= 0.0 && b2 >= 0.0 && b1 + b2 <= 1.0
-                })
-            };
-            // The pins' row nearest the bar (whose front edge reaches it on
-            // the default grand).
+            let case_front = pins.iter().map(|p| p.at.0).fold(f64::MAX, f64::min) - PIN_BUSH_R - 0.008;
+            // The treble wall's face over the pin block: the board's front
+            // corner on that side, the inner rim further out (plate x
+            // along, y across: world x is −y, world y is x).
+            let board = board_outline(&sb);
+            let k = front_edge(&board, &sb).unwrap();
+            let face = board[k].1.min(board[(k + 1) % board.len()].1) - rim_inner(&m, false);
+            // The room the top section's pins leave: their bushings, their
+            // strings from the pins' sides to their holes.
             let c8 = ends[87].0;
-            let bar_front = pins.iter().filter(|p| p.at.1 < c8.1 + 0.05).map(|p| p.at.0 - PIN_BUSH_R).fold(f64::MIN, f64::max);
-            // (The top section's pins, beside the rim.)
-            for (j, p) in pins.iter().enumerate().filter(|(_, p)| p.at.1 < c8.1 + 0.05) {
-                // (Its bushing's front half and sides: the rim runs beside
-                // it; behind it, the default grand's bar reaches over the
-                // first row's, which is not the rim's doing.)
-                for k in 0..=8 {
-                    let a = std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * k as f64 / 8.0;
-                    let r = PIN_BUSH_R - 0.0003;
-                    let q = (p.at.0 + r * a.cos(), p.at.1 + r * a.sin());
-                    assert!(!covers(q), "piano {i}: the plate over pin {j}'s bushing at {q:?}");
-                }
-                // Its string from the pin's side towards its hole, among
-                // the pins.
-                for k in 0..=20 {
-                    let f = k as f64 / 20.0;
-                    let q = (p.at.0 + (p.hole.0 - p.at.0) * f, p.at.1 - PIN_R + (p.hole.1 - p.at.1 + PIN_R) * f);
-                    assert!(q.0 > bar_front || !covers(q), "piano {i}: the plate over string {j} at {q:?}");
-                }
-            }
-            // The rim: iron over the pin block between C8's pins and the
-            // treble wall, from near the bar to near the plate's front.
-            let c8_pins = &pins[pins.len() - m.note(108).strings as usize..];
-            let inner = c8_pins.iter().map(|p| p.at.1 - PIN_BUSH_R).fold(f64::MAX, f64::min);
-            let front = pins.iter().map(|p| p.at.0).fold(f64::MAX, f64::min);
-            let rim = |x: f64| (0..200).any(|k| covers((x, inner - 0.0005 * k as f64)));
-            for x in [front, c8_pins[0].at.0, c8_pins[c8_pins.len() - 1].at.0] {
-                assert!(rim(x), "piano {i}: no rim beside C8's pins at x = {x:.3}");
-            }
+            let near: Vec<_> = pins.iter().filter(|p| p.at.1 < c8.1 + 0.05).collect();
+            let room = near.iter().map(|p| (p.at.1 - PIN_BUSH_R).min(p.hole.1).min(p.at.1 - PIN_R)).fold(f64::MAX, f64::min);
+            let last_row = near.iter().map(|p| p.at.0).fold(f64::MIN, f64::max);
+            let iron = rgba(IRON, 1.0);
+            let pts: Vec<(f64, f64, f64)> = s.tris.iter().filter(|v| v.color == iron).map(|v| (v.pos[1] as f64, -v.pos[0] as f64, v.pos[2] as f64)).collect();
+            // The rim: iron over the plate (not the plate itself, half a
+            // millimetre over the pin block) along the wall, among the pins.
+            let rim: Vec<_> = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.002 && p.1 < face + 0.012 && p.0 < last_row).collect();
+            assert!(!rim.is_empty(), "piano {i}: no rim along the treble wall");
+            let (out, inn) = rim.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+            let front = rim.iter().map(|p| p.0).fold(f64::MAX, f64::min);
+            let (gap, clear, width) = ((out - face) * 1e3, (room - inn) * 1e3, (inn - out) * 1e3);
+            assert!((0.9..=4.1).contains(&gap), "piano {i}: the rim {gap:.2} mm off the wall");
+            assert!(clear >= 0.95, "piano {i}: the rim {clear:.2} mm from the pins' bushings and strings");
+            assert!((2.9..=6.1).contains(&width), "piano {i}: the rim {width:.2} mm wide");
+            assert!(i == 2 || (gap > 3.9 && width > 5.9), "piano {i}: the rim {width:.2} mm wide, {gap:.2} mm off the wall, with room for it");
+            assert!((front - case_front).abs() < 0.0005, "piano {i}: the rim ends {:.2} mm from the plate's front edge", (front - case_front) * 1e3);
+            // The bar out to it: iron at the bar's height over the rim's
+            // outer side.
+            let bar_end = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.03 && p.0 > last_row).map(|p| p.1).fold(f64::MAX, f64::min);
+            assert!(bar_end < out + 0.0005, "piano {i}: the bar ends {:.2} mm short of the rim's outer side", (bar_end - out) * 1e3);
         }
     }
 
