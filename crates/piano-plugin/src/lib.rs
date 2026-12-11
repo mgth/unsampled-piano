@@ -137,18 +137,21 @@ impl Plugin for Piano {
         let model = params.model();
         self.sample_rate = buffer_config.sample_rate as f64;
         let cfg = EngineConfig { sample_rate: self.sample_rate, max_block: MAX_BLOCK, model, ..Default::default() };
-        let (mut control, slot) = piano_control::new(model, cfg);
+        let (mut control, mut slot) = piano_control::new(model, cfg);
         control.set_midi_map(params.midi.read().unwrap().clone());
         // The engine starts with the model, live values included.
         self.sent = params.live.iter().map(|(_, p)| p.value()).collect();
         *self.shared.control.lock().unwrap() = Some(control);
         // The limiter's look-ahead delays the output: the host aligns the
-        // track with the delay the settings ask for now. It is reported
-        // here only: a change while playing (CLAP) would make the host
-        // restart the plugin, and a restart builds a fresh instrument,
-        // dropping held notes and ringing strings. A look-ahead changed
-        // while playing takes effect at once; the host's compensation
-        // follows at the next activation (an offline render reactivates).
+        // track with the delay reported here, and only here: a change while
+        // playing (CLAP) would make the host restart the plugin, and a
+        // restart builds a fresh instrument, dropping held notes and
+        // ringing strings. Playing, it is the delay the settings ask for
+        // now, and a look-ahead changed meanwhile takes effect at once, the
+        // host's compensation following at the next activation. Rendering
+        // offline, the delay is held at the longest look-ahead whatever
+        // the settings and their automation, so the export stays aligned.
+        slot.hold_latency(buffer_config.process_mode == ProcessMode::Offline);
         context.set_latency_samples(slot.latency_for(&model) as u32);
         self.slot = Some(slot);
         if self.supervisor.is_none() {
@@ -276,12 +279,13 @@ mod tests {
     #[test]
     fn activation_reports_the_configured_look_ahead() {
         let mut piano = Piano::default();
-        let report = |piano: &mut Piano| {
+        let report_in = |piano: &mut Piano, process_mode| {
             let mut host = Host(Cell::new(None));
-            let config = BufferConfig { sample_rate: 48_000.0, min_buffer_size: None, max_buffer_size: 512, process_mode: ProcessMode::Realtime };
+            let config = BufferConfig { sample_rate: 48_000.0, min_buffer_size: None, max_buffer_size: 512, process_mode };
             assert!(piano.activate(&Piano::AUDIO_IO_LAYOUTS[0], &config, &mut host));
             host.0.get()
         };
+        let report = |piano: &mut Piano| report_in(piano, ProcessMode::Realtime);
         assert_eq!(report(&mut piano), Some(0));
         lookahead(&piano, 2.0);
         assert_eq!(report(&mut piano), Some(96));
@@ -290,5 +294,10 @@ mod tests {
         lookahead(&piano, 3.0);
         assert_eq!(report(&mut piano), Some(144));
         assert!(!piano.shared.params.restored.load(Ordering::Acquire));
+        // Offline, the longest look-ahead (5 ms), whatever the setting
+        // (remark 28); back to the setting in real time.
+        lookahead(&piano, 0.0);
+        assert_eq!(report_in(&mut piano, ProcessMode::Offline), Some(240));
+        assert_eq!(report(&mut piano), Some(0));
     }
 }

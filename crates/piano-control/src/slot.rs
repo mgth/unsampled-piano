@@ -99,6 +99,8 @@ pub struct EngineSlot {
     /// (the engine's live model as of then); this block's changes apply
     /// from their own frames.
     stage: piano_core::params::PianoModel,
+    /// The output's delay held at the longest look-ahead (offline).
+    latency_held: bool,
     /// The engines' state for the interface: this block's, the most of
     /// every block since it was last published, and the samples since.
     observation: Box<piano_core::Observation>,
@@ -153,6 +155,7 @@ impl EngineSlot {
             limiter: piano_core::limiter::Limiter::new(cfg.sample_rate),
             loudness: piano_core::loudness::Loudness::new(cfg.sample_rate),
             stage,
+            latency_held: false,
             observation: Box::default(),
             held: Box::default(),
             since_observed: 0,
@@ -160,9 +163,26 @@ impl EngineSlot {
     }
 
     /// The delay the output stage will have for `model`'s settings, before
-    /// any block went through it.
+    /// any block went through it: the fixed delay if held
+    /// ([`Self::hold_latency`]), else the look-ahead when the limiter is on.
     pub fn latency_for(&self, model: &piano_core::params::PianoModel) -> usize {
-        if model.limiter >= 0.5 { self.limiter.lookahead_samples(model.limiter_lookahead_ms) } else { 0 }
+        if self.latency_held {
+            self.limiter.latency()
+        } else if model.limiter >= 0.5 {
+            self.limiter.lookahead_samples(model.limiter_lookahead_ms)
+        } else {
+            0
+        }
+    }
+
+    /// Holds the output's delay at the longest look-ahead whatever the
+    /// settings and their automation (an offline render, whose host
+    /// compensates one latency for the whole export), or lets it follow
+    /// them again. Before the first block.
+    pub fn hold_latency(&mut self, held: bool) {
+        self.latency_held = held;
+        let d = self.limiter.max_lookahead();
+        self.limiter.set_fixed_delay(held.then_some(d));
     }
 
     /// The engine new notes go to.

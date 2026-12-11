@@ -62,7 +62,8 @@ const HELP: &[(&str, &str, &str)] = &[
          L + 1 samples: a ramp that reaches each peak's need at the peak, the output delayed by L \
          samples. At most 5 ms. A change while playing crossfades from the old delay to the new one \
          over 5 ms. The plugin reports the delay to its host when activated; a \
-         change while playing reaches the host's compensation at the next activation (docs/limiter.md).",
+         change while playing reaches the host's compensation at the next activation. An offline \
+         export holds the delay at 5 ms whatever this setting, so it stays aligned (docs/limiter.md).",
     ),
     // The recording chain's compressor (piano_core::dynamics, docs/limiter.md).
     (

@@ -29,6 +29,13 @@
 //! look-ahead asked. Switched off, the gain goes back to exactly 1 along a
 //! 5 ms ramp, after which the samples pass as they are. A channel that
 //! comes back (one output per microphone again) starts from silence.
+//!
+//! With a fixed delay D ([`Limiter::set_fixed_delay`], for an offline
+//! render whose host compensates one latency for the whole export) the
+//! output is always delayed by D: the look-ahead (at most D) sets only the
+//! window, which runs on the levels D − L samples behind, and a change of
+//! it, or the limiter switched on or off, rebuilds the window without
+//! moving the output.
 
 use crate::mics::MAX_MICS;
 
@@ -54,6 +61,8 @@ pub struct Limiter {
     ceiling: f32,
     /// The look-ahead asked for (taken once a crossfade under way ends).
     want: usize,
+    /// The output's delay held whatever the look-ahead (offline renders).
+    fixed: Option<usize>,
     /// Per sample, the gain's ramp back to 1 once switched off.
     unity_step: f32,
     /// Crossfade from the delay `from` (samples left of `fade`).
@@ -96,6 +105,7 @@ impl Limiter {
             ahead: 0,
             ceiling: f32::INFINITY,
             want: 0,
+            fixed: None,
             unity_step: 0.0,
             from: 0,
             fade_left: 0,
@@ -114,10 +124,29 @@ impl Limiter {
         }
     }
 
-    /// The output's delay (samples) as it stands: the look-ahead when on,
-    /// 0 when off.
+    /// The output's delay (samples) as it stands: the fixed delay if any,
+    /// else the look-ahead when on, 0 when off.
     pub fn latency(&self) -> usize {
-        self.ahead
+        self.fixed.unwrap_or(self.ahead)
+    }
+
+    /// The longest look-ahead (samples).
+    pub fn max_lookahead(&self) -> usize {
+        self.cap - 1
+    }
+
+    /// Holds the output's delay at `delay` samples (at most
+    /// [`Self::max_lookahead`]) whatever the look-ahead and the switch, or
+    /// lets it follow them again (None). Starts from silence.
+    pub fn set_fixed_delay(&mut self, delay: Option<usize>) {
+        self.fixed = delay.map(|d| d.min(self.cap - 1));
+        self.reset();
+    }
+
+    /// How far the window's levels lag the input: D − L with a fixed delay,
+    /// 0 otherwise.
+    fn lag(&self) -> usize {
+        self.fixed.map_or(0, |d| d - self.ahead)
     }
 
     /// Look-ahead (samples) for `ms`, within 0 and [`MAX_LOOKAHEAD_S`]; the
@@ -149,7 +178,7 @@ impl Limiter {
         }
         self.channels = n;
         let (ceiling, ahead) = match ceiling {
-            Some(c) if c.is_finite() && c > 0.0 => (c, ahead.min(self.cap - 1)),
+            Some(c) if c.is_finite() && c > 0.0 => (c, ahead.min(self.fixed.unwrap_or(self.cap - 1))),
             _ => (f32::INFINITY, 0),
         };
         if ceiling != self.ceiling {
@@ -170,7 +199,9 @@ impl Limiter {
                 self.delay[c][self.pos] = o[i];
             }
             self.peaks[self.pos] = peak;
-            let b = self.push(self.t, peak);
+            let lag = self.lag();
+            let level = self.peaks[(self.pos + self.hist - lag) % self.hist];
+            let b = self.push(self.t + self.cap as u64 - lag as u64, level);
             // Off: up to exactly 1 along the ramp. On: falls at once, comes
             // back with the release, snapping to the target once within
             // 1e-6 or when a step no longer moves it (f32).
@@ -182,7 +213,8 @@ impl Limiter {
                 let next = self.gain + (b - self.gain) * self.release;
                 if next == self.gain { b } else { next }
             };
-            let at = (self.pos + self.hist - self.ahead) % self.hist;
+            let delay = self.latency();
+            let at = (self.pos + self.hist - delay) % self.hist;
             let mut g = self.gain.min(need(self.peaks[at], ceiling));
             if self.fade_left > 0 {
                 let was = (self.pos + self.hist - self.from) % self.hist;
@@ -193,7 +225,7 @@ impl Limiter {
                     o[i] = g * ((1.0 - a) * line[was] + a * line[at]);
                 }
                 self.fade_left -= 1;
-            } else if self.ahead > 0 || g < 1.0 {
+            } else if delay > 0 || g < 1.0 {
                 for (c, o) in out[..n].iter_mut().enumerate() {
                     o[i] = g * self.delay[c][at];
                 }
@@ -215,7 +247,8 @@ impl Limiter {
         if self.want == self.ahead || self.fade_left > 0 {
             return;
         }
-        if self.t > 0 {
+        // With a fixed delay the output does not move: no crossfade.
+        if self.t > 0 && self.fixed.is_none() {
             self.from = self.ahead;
             self.fade_left = self.fade;
         }
@@ -254,9 +287,13 @@ impl Limiter {
         self.count = 0;
         self.boxed[..w].fill(1.0);
         self.box_sum = w as f64;
+        // The window's levels are keyed by sample time + cap (so that a
+        // fixed delay's lag never makes them negative); the last one pushed
+        // is `end` − 1.
+        let end = self.t + self.cap as u64 - self.lag() as u64;
         let back = (2 * self.ahead) as u64;
-        for k in self.t.saturating_sub(back)..self.t {
-            let at = (self.pos + self.hist - (self.t - k) as usize) % self.hist;
+        for k in end.saturating_sub(back)..end {
+            let at = (self.pos + self.hist - (self.t + self.cap as u64 - k) as usize) % self.hist;
             let peak = self.peaks[at];
             self.push(k, peak);
         }
@@ -502,5 +539,70 @@ mod tests {
             let jump = steps.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
             assert!(jump < 0.02, "ahead {ahead}: a step of {jump}");
         }
+    }
+
+    /// With a fixed delay (an offline render), the output stays the input
+    /// delayed by exactly that much while the look-ahead is swept and the
+    /// limiter switched on and off, and the ceiling holds (review of #110,
+    /// remark 28).
+    #[test]
+    fn a_fixed_delay_holds_whatever_the_settings() {
+        let sr = 48_000.0;
+        let mut lim = Limiter::new(sr);
+        let d = lim.max_lookahead();
+        lim.set_fixed_delay(Some(d));
+        assert_eq!(lim.latency(), d);
+        let quiet = |k: usize| 0.3 * (2.0 * std::f32::consts::PI * 220.0 * k as f32 / sr as f32).sin();
+        let mut input = Vec::new();
+        let mut out = Vec::new();
+        for b in 0..300 {
+            let mut l: Vec<f32> = (0..64).map(|i| quiet(64 * b + i)).collect();
+            input.extend_from_slice(&l);
+            let (ceiling, ahead) = match b % 5 {
+                0 => (None, 96),
+                1 => (Some(1.0), 0),
+                2 => (Some(1.0), 240),
+                3 => (Some(1.0), 17),
+                _ => (Some(1.0), 500),
+            };
+            lim.process_channels(&mut [&mut l], ceiling, ahead);
+            assert_eq!(lim.latency(), d);
+            out.extend_from_slice(&l);
+        }
+        assert!(out[..d].iter().all(|&v| v == 0.0));
+        assert_eq!(&out[d..], &input[..input.len() - d]);
+        // Over the ceiling, swept: nothing leaves above it.
+        let ceiling = 0.5f32;
+        let mut all = Vec::new();
+        for b in 0..300 {
+            let mut l: Vec<f32> = (0..64).map(|i| 4.0 * quiet(64 * b + i)).collect();
+            lim.process_channels(&mut [&mut l], Some(ceiling), [0, 48, 240, 120][b % 4]);
+            all.extend_from_slice(&l);
+        }
+        assert!(all.iter().all(|v| v.abs() <= ceiling * (1.0 + 1e-6)));
+    }
+
+    /// Under a fixed delay the look-ahead's ramp is where it would be
+    /// without: it starts L samples before a peak and reaches the peak's
+    /// need at the peak, the ramp's steps no steeper than 1/(L + 1).
+    #[test]
+    fn a_fixed_delay_keeps_the_ramp_before_the_peak() {
+        let sr = 48_000.0;
+        let mut lim = Limiter::new(sr);
+        let d = lim.max_lookahead();
+        lim.set_fixed_delay(Some(d));
+        let ahead = 96;
+        let mut x = vec![0.1f32; 6000];
+        x[3000] = 4.0;
+        let mut out = x.clone();
+        for c in out.chunks_mut(64) {
+            lim.process_channels(&mut [c], Some(1.0), ahead);
+        }
+        let gain: Vec<f32> = (0..x.len() - d).map(|k| out[k + d] / x[k]).collect();
+        let first = gain.iter().position(|&g| g < 1.0 - 1e-6).unwrap();
+        assert_eq!(first, 3000 - ahead);
+        assert!((gain[3000] - 0.25).abs() < 1e-6, "{}", gain[3000]);
+        let steepest = gain[first - 1..=3000].windows(2).map(|w| w[0] - w[1]).fold(0.0f32, f32::max);
+        assert!(steepest <= 0.75 / (ahead + 1) as f32 + 1e-5, "{steepest}");
     }
 }
