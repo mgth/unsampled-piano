@@ -3489,9 +3489,10 @@ mod tests {
         // on the Concert grand with its outline's front treble corner drawn
         // 12 mm in towards the bass, past C8's strings: the wall over the
         // pin block, which is the case's, still 5 cm from C8's bushings. And
-        // with no inner rim and that corner drawn in 4 mm, C8's pins too
-        // near the wall for a rim: none, the bar (with its capo bar) still
-        // out past C8's strings to [`WALL`] off the wall, and the plate.
+        // with no inner rim and that corner drawn in 4 and 6 mm, C8's pins
+        // too near the wall for a rim: none, the bar (with its capo bar)
+        // still out past C8's strings, 4 mm off the wall or nearer where it
+        // must to reach 1 mm past C8's outer string, its nose as far.
         let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
         let concert = piano_host::load_preset(&preset).unwrap();
         let mut thin = concert.clone();
@@ -3502,11 +3503,15 @@ mod tests {
         let sb = drawn_in.soundboard.as_mut().unwrap();
         let k = sb.outline.iter().enumerate().min_by(|a, b| (a.1 .0 + a.1 .1).total_cmp(&(b.1 .0 + b.1 .1))).unwrap().0;
         sb.outline[k].1 += 0.012 / sb.b;
-        let mut crowded = thin.clone();
-        let sb = crowded.soundboard.as_mut().unwrap();
-        sb.outline[k].1 += 0.004 / sb.b;
-        for (i, m) in [PianoModel::default(), concert, thin, bare, drawn_in, crowded].into_iter().enumerate() {
-            let none = i == 5;
+        let crowded = |mm: f64| {
+            let mut m = thin.clone();
+            let sb = m.soundboard.as_mut().unwrap();
+            sb.outline[k].1 += mm / 1e3 / sb.b;
+            m
+        };
+        let (crowded, tight) = (crowded(4.0), crowded(6.0));
+        for (i, m) in [PianoModel::default(), concert, thin, bare, drawn_in, crowded, tight].into_iter().enumerate() {
+            let none = i >= 5;
             let narrow = i == 2 || i == 3;
             let s = build(&m, None, &Options { lid: false, case: false, mics: false, ..options() });
             let sb = m.soundboard.clone().unwrap().resolved();
@@ -3533,22 +3538,29 @@ mod tests {
             let rim: Vec<_> = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.002 && p.1 < face + 0.012 && p.0 < last_row).collect();
             assert!(rim.is_empty() == none, "piano {i}: a rim along the treble wall: {}", !rim.is_empty());
             if none {
-                // The plate's edge and the bar's end [`WALL`] off the wall,
-                // past C8's strings, and nothing raised there.
-                let out = face + 0.004;
+                // The plate's edge and the bar's end 4 mm off the wall, or
+                // nearer to reach 1 mm past C8's outer string (but 1 mm off
+                // it at least), and nothing raised there.
+                let outer = c8.1 - (m.note(108).strings as f64 - 1.0) / 2.0 * unison_gap(&m, 108);
+                let out = face + (outer - face - 0.001).clamp(0.001, 0.004);
                 let stray: Vec<_> = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.002 && p.0 > case_front && p.0 < last_row && p.1 < c8.1 - 0.005).collect();
                 assert!(stray.is_empty(), "piano {i}: iron raised between the wall and C8's strings, at {:?}", stray[0]);
                 let high = |p: &&(f64, f64, f64)| p.2 > PIN_BLOCK_TOP + 0.03 && p.0 > last_row;
                 let back = pts.iter().filter(high).filter(|p| (c8.1..c8.1 + 0.01).contains(&p.1)).map(|p| p.0).fold(f64::MIN, f64::max);
                 let bar_end = pts.iter().filter(high).filter(|p| p.0 > back - 0.004 && p.1 < c8.1 + 0.01).map(|p| p.1).fold(f64::MAX, f64::min);
-                let outer = c8.1 - (m.note(108).strings as f64 - 1.0) / 2.0 * unison_gap(&m, 108);
-                assert!((bar_end - out).abs() < 0.0005 && bar_end < outer - 0.001, "piano {i}: the bar ends {:.2} mm from 4 mm off the wall (inwards +), {:.2} mm past C8's outer string", (bar_end - out) * 1e3, (outer - bar_end) * 1e3);
+                assert!((bar_end - out).abs() < 0.0005 && bar_end < outer - 0.0009, "piano {i}: the bar ends {:.2} mm from {:.2} mm off the wall (inwards +), {:.2} mm past C8's outer string", (bar_end - out) * 1e3, (out - face) * 1e3, (outer - bar_end) * 1e3);
                 // Nothing of it past its end, its capo bar's nose included
                 // (over the front duplex's bearing bars, which are not
                 // the plate's).
                 let duplex_top = ends[87].2 + DUPLEX_RISE;
                 let past: Vec<_> = pts.iter().filter(|p| p.0 > last_row && p.1 < bar_end - 0.0002 && p.2 > duplex_top + 0.001).collect();
                 assert!(past.is_empty(), "piano {i}: iron past the bar's end, at {:?}", past[0]);
+                // Its capo bar's nose under C8's outer string and past it:
+                // iron along the strings' ends (the front duplex's bearing
+                // bars in front of them), under the bar's underside.
+                let z8 = ends[87].2;
+                let nose = pts.iter().filter(|p| (p.0 - c8.0).abs() < 0.0035 && p.1 < c8.1 + 0.01 && p.2 > z8 && p.2 < z8 + 0.009).map(|p| p.1).fold(f64::MAX, f64::min);
+                assert!(nose < outer - 0.0005, "piano {i}: the capo bar's nose ends {:.2} mm short of C8's outer string", (nose - outer) * 1e3);
                 continue;
             }
             let (out, inn) = rim.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
