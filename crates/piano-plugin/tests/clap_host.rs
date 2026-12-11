@@ -209,3 +209,55 @@ fn a_latency_restart_keeps_the_held_notes() {
     assert!(before > 1e-3, "the chord before the restart: rms {before}");
     assert!(after > 0.5 * before, "the chord after the restart: rms {after}, before {before}");
 }
+
+/// A note played and released, then the plugin deactivated and activated
+/// again with no latency change (a switch to an offline render, say): a
+/// fresh instrument, the first block silent (review of #110, remark 25).
+#[test]
+fn an_ordinary_reactivation_starts_from_silence() {
+    if let Some(why) = unusable_plugin() {
+        eprintln!("SKIPPED: {why}; run `cargo build -p piano-plugin` before the tests");
+        return;
+    }
+    let host_info = HostInfo::new("piano tests", "piano", "https://example.com", "0.1").unwrap();
+    // SAFETY: our own plugin, built by this workspace.
+    let entry = unsafe { PluginEntry::load(plugin_path()) }.expect("plugin loads");
+    let factory = entry.get_plugin_factory().expect("plugin factory");
+    let id = factory.plugin_descriptors().next().expect("one plugin").id().unwrap().to_owned();
+    let mut instance = PluginInstance::<Host>::new(|_| Shared, |_| (), &entry, &id, &host_info).expect("instance");
+    let config = PluginAudioConfiguration { sample_rate: SR, min_frames_count: 1, max_frames_count: BLOCK as u32 };
+    let mut events = EventBuffer::with_capacity(8);
+    let mut out_events = EventBuffer::with_capacity(8);
+    let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    let mut out_ports = AudioPorts::with_capacity(2, 1);
+    let note = Pckn::new(0u16, 0u16, 60u16, 0u32);
+    let mut first = Vec::new();
+    for round in 0..2 {
+        let processor = instance.activate(|_, _| (), config).expect("activates");
+        let mut processor = processor.start_processing().expect("starts");
+        let blocks = if round == 0 { (0.3 * SR) as usize / BLOCK } else { 1 };
+        for b in 0..blocks {
+            events.clear();
+            if round == 0 && b == 0 {
+                events.push(&NoteOnEvent::new(0, note, 0.8));
+            }
+            if round == 0 && b == blocks - 1 {
+                events.push(&NoteOffEvent::new(0, note, 0.5));
+            }
+            let input = InputAudioBuffers::empty();
+            let mut output = out_ports.with_output_buffers([AudioPortBuffer {
+                latency: 0,
+                channels: AudioPortBufferType::f32_output_only([l.as_mut_slice(), r.as_mut_slice()].into_iter()),
+            }]);
+            processor
+                .process(&input, &mut output, &InputEvents::from_buffer(&events), &mut OutputEvents::from_buffer(&mut out_events), None, None)
+                .expect("processes");
+            if round == 1 {
+                first.extend_from_slice(&l);
+            }
+        }
+        let processor = processor.stop_processing();
+        instance.deactivate(processor);
+    }
+    assert!(rms(&first) < 1e-6, "the released note carried over: rms {}", rms(&first));
+}
