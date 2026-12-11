@@ -1717,7 +1717,7 @@ const HELP: &[(&str, &str, &str)] = &[
         "Decay rate (1/s) of a mode's motion in front of the capo, added to the string's own in proportion \
          to its share there; 3.5 is 30 dB/s, which with the string's own losses gives the 50 to 110 dB/s of a real concert grand's lines at its bridge.",
     ),
-    ("frame.capo_from", "Lowest key under the capo bar.", "MIDI note; D5 (74) on a concert grand, the lowest key of its fourth section of strings."),
+    ("frame.capo_from", "Lowest key under the capo bar.", "MIDI note; D5 (74) on a concert grand, the lowest key of its fourth section of strings. From C4 (60) up: a capo bar covers the treble, from about C5 on real grands; no piano has one over the bass or the tenor."),
     ("frame.a", "Length of the iron frame.", "Plate size (m); it starts at `offset_x` in board coordinates, over the pin block."),
     ("frame.b", "Width of the iron frame.", "Plate size (m)."),
     ("frame.offset_x", "Where the frame starts relative to the soundboard (negative: in front of it, over the tuning pins).", "x of the frame's corner in board coordinates (m)."),
