@@ -7,13 +7,19 @@
 # 1.053 until the comparison tool's search (docs/compare_search.md).
 hammer_mass_scale = 1.003
 hammer_mass_slope = 0.00078
-# The top hammers strike nearer the capo bar, down to 0.07 of the string at C8 (1/14):
-# a real grand's C8 hammer is set between 1/12 and 1/17 (Conklin). RT-425's 0.12 at
-# every key is a rule of that report; kept to C8, the top octave's fundamentals were
-# 17 dB short at a real grand's bridge and their second partial 19 dB too strong
+# The top hammers strike nearer the capo bar: the law goes down to 0.059 of the string
+# at C8 (1/17, 2.9 mm of its 49 mm), and a real grand's C8 hammer is set between 1/12 and
+# 1/17 (Conklin). As played, the hanging spread and the [technician] table below move
+# each hammer from the law: C8 strikes at 3.9 mm (1/12.5), still within that range. RT-425's
+# 0.12 at every key is a rule of that report; kept to C8, the top octave's fundamentals
+# were 17 dB short at a real grand's bridge and their second partial 19 dB too strong
 # (docs/steinway_d_gaps.md, "The strike point in the top octave").
-# 0.05 until the comparison tool's search on the treble (2026-11-24, docs/compare_search.md).
-strike_ratio_top = 0.08
+# 0.05 (1/14) until the comparison tool's search on the treble (2026-11-24,
+# docs/compare_search.md) took it to 0.08: 1/24 at C8, 2.1 mm, outside the real range,
+# the 4 mm felt reaching the capo bar. Back to the nearest real value, 1/17, on
+# 2026-12-10: 17 more of the tool's measures off, most of them the top's spectral tilt,
+# which stays too bright at either value (docs/technician.md, "The strike point").
+strike_ratio_top = 0.0625
 # Each hammer at its own place, as on a real action regulated by hand. A real concert
 # grand's bridge reads its strike points at 0.1214 on average from A0 to C#3, in two
 # states a year apart, with no slope along the keyboard, scattered by 0.0005–0.001 about
@@ -461,3 +467,19 @@ speed_high = [2.5, 1.5, 1.0, -0.4]
 # C5's share 0.3 until the comparison tool's search (docs/compare_search.md).
 # C5's share 0.4 until the comparison tool's search on the treble (2026-11-24, docs/compare_search.md).
 speed_halo = [1.0, 0.25, 0.5, 0.3]
+
+[technician]
+# Strike points set by unsampled-piano-compare --strike none --strike-target even (layers mf, ff, smoothness 0.5): the comb's
+# reading where it is trusted, trial places judged on the partials' balance in the treble. Fitted on measures,
+# not measured on a piano: judge them by ear (docs/technician.md, "The strike point").
+# Played at the keyboard on 2026-12-10: preferred over the law and over the places matched
+# to Splendid or to the commercial D. C#6-D#6 and F#6-G6 sit at the 2 mm bound: there the
+# model's unevenness is more than a hammer's place mends.
+voicing = []
+unison = []
+strike = [
+    [84, -1.0], [85, 2.0], [86, 2.0], [87, 2.0], [88, 1.5], [89, -1.0], [90, -2.0], [91, -2.0],
+    [93, -1.0], [94, -1.0], [95, 1.0], [96, -1.0], [97, -1.0], [99, -1.0], [100, 1.0], [101, -0.5],
+    [102, 1.0], [103, 0.5], [104, 0.5], [106, 1.0], [108, 1.0],
+]
+blow = []

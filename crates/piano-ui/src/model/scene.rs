@@ -448,6 +448,13 @@ const U_RIM_FRONT: f64 = 0.015;
 /// thickness, the rest is the inner rim under the board's glued edge
 /// (makers give 22–29 mm outer, 38–54 mm inner).
 const OUTER_RIM: f64 = 0.025;
+/// How far outside the board's outline a grand's case wall stands over
+/// the pin block: the inner rim's thickness, the outer rim's face (none on
+/// an upright).
+pub(super) fn rim_inner(model: &PianoModel, vertical: bool) -> f64 {
+    let t = if model.rim.enabled { model.rim.thickness } else { 0.02 };
+    if vertical { 0.0 } else { t - t.min(OUTER_RIM) }
+}
 /// The name on a grand's fallboard: its middle's height above the keys.
 /// The fallboard shut: its top's height above the keys at the name board
 /// and over their front, its thickness, its front edge's radius, the lip's
@@ -1312,7 +1319,7 @@ pub fn key_across(model: &PianoModel, sb: &SoundboardParams, m: u8) -> f64 {
         return c8 + (span - all) / (108 - lo_key) as f64 * (108 - m) as f64 + gaps(m).min(all);
     }
     let lowest = c8 + span + sb.section_gap(lo_key);
-    let s = model.note(21).strike_pos;
+    let s = model.note(21).strike_hung;
     let a0 = (1.0 - s) * (case_sides(sb).1 - AGRAFFE_EDGE) + s * sb.bridge_point(21).1;
     let bass = ((a0 - lowest) / (lo_key - 21) as f64).clamp(0.5 * pitch, pitch);
     lowest + bass * (lo_key - m) as f64
@@ -1489,7 +1496,7 @@ pub fn hammers(model: &PianoModel, sb: &SoundboardParams) -> Hammers {
 
 fn hammers_of(model: &PianoModel, sb: &SoundboardParams) -> Hammers {
     let ag = agraffe_x(model);
-    let x = (21..=108u8).map(|m| ag + model.note(m).strike_pos * (sb.bridge_point(m).0 - ag)).fold(f64::MIN, f64::max);
+    let x = (21..=108u8).map(|m| ag + model.note(m).strike_hung * (sb.bridge_point(m).0 - ag)).fold(f64::MIN, f64::max);
     if sb.vertical {
         return Hammers { x, slope: 0.0, mid: sb.b / 2.0 };
     }
@@ -1500,7 +1507,7 @@ fn hammers_of(model: &PianoModel, sb: &SoundboardParams) -> Hammers {
             let n = model.note(m);
             let (bx, by) = sb.bridge_point(m);
             let hy = key_across(model, sb, m);
-            let (back, dy) = ((1.0 - n.strike_pos) * n.length, by - hy);
+            let (back, dy) = ((1.0 - n.strike_hung) * n.length, by - hy);
             (hy, bx - (back * back - dy * dy).max(0.0).sqrt())
         })
         .collect();
@@ -1572,7 +1579,9 @@ pub fn string_ends(model: &PianoModel, sb: &SoundboardParams, hx: f64, m: u8) ->
     let z = STRING_Z + if m < sb.main_bridge_from { BASS_RISE } else { 0.0 };
     let (bx, by) = sb.bridge_point(m);
     let n = model.note(m);
-    let s = n.strike_pos;
+    // (Where the hammers hang: a hammer the technician moved on its shank
+    // strikes off the line, its string stays where it is.)
+    let s = n.strike_hung;
     let hy = key_across(model, sb, m);
     // (`hx` is the hammers' line at its middle: the key's own place on it.)
     let line = hammers(model, sb);
@@ -1689,7 +1698,7 @@ pub fn tuning_pins(model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds
         if m < sb.main_bridge_from {
             return None;
         }
-        let starts = |k: u8| k == sb.main_bridge_from || sb.section_gap(k) > 0.0 || (model.frame.capo_bar && k == model.frame.capo_from);
+        let starts = |k: u8| k == sb.main_bridge_from || sb.section_gap(k) > 0.0 || (model.frame.capo_bar && k == model.frame.capo_lowest());
         let first = (21..=m).rev().find(|&k| starts(k)).unwrap_or(21);
         let last = (m + 1..=108).find(|&k| starts(k)).map_or(108, |k| k - 1);
         Some((first..=last).map(end).fold(f64::MIN, f64::max))
@@ -2429,7 +2438,7 @@ pub fn build_layer(model: &PianoModel, live: Option<&Live>, o: &Options, layer: 
     // A grand's outer rim alone rises to the lid; the inner one inside it
     // stops under the board, whose glued edge covers it, and under the pin
     // block's ends in front of the board.
-    let inner = if vertical { 0.0 } else { t - t.min(OUTER_RIM) };
+    let inner = rim_inner(model, vertical);
     let n = outline.len();
     let front = front_edge(&outline, &sb);
     let (mut across_lo, mut across_hi) = (0.0, sb.b);
@@ -2749,7 +2758,7 @@ pub fn build_layer(model: &PianoModel, live: Option<&Live>, o: &Options, layer: 
         b.mat = Material::Iron;
         // (Long to work out: not when it is not drawn.)
         if b.draw {
-            plate::plate(&mut b, model, &sb, &ends, case_front, if lit_frame { sketches::HIGHLIGHT } else { IRON });
+            plate::plate(&mut b, model, &sb, &ends, &pins, case_front, inner, if lit_frame { sketches::HIGHLIGHT } else { IRON });
         }
         b.mat = Material::Paint;
         // Labelled at its tail, the farthest point from the keyboard.
@@ -3124,10 +3133,10 @@ mod tests {
             // (Struck at the engine's distance from the agraffe, whatever
             // the string's length as drawn.)
             let n = m.note(k);
-            let s = drawn_share(&m, &sb, ((ax, ay), (bx, by), 0.0), k, n.strike_pos);
+            let s = drawn_share(&m, &sb, ((ax, ay), (bx, by), 0.0), k, n.strike_hung);
             assert!((ax + s * (bx - ax) - hx).abs() < 1e-9, "key {k} struck off the line");
             assert!((ay + s * (by - ay) - key_across(&m, &sb, k)).abs() < 1e-9, "key {k} struck off its key");
-            assert!(((hx - ax).hypot(key_across(&m, &sb, k) - ay) - n.strike_pos * n.length).abs() < 1e-9, "key {k}'s agraffe");
+            assert!(((hx - ax).hypot(key_across(&m, &sb, k) - ay) - n.strike_hung * n.length).abs() < 1e-9, "key {k}'s agraffe");
             assert!(ax < hx, "key {k}'s agraffe at {ax}");
         }
         // The hammers in front of the board; the bass's agraffe in front,
@@ -3517,9 +3526,13 @@ mod tests {
         // Every damper up: no part of the plate over the strings comes
         // down into a damper's head, on the default grand, on a built
         // board and on the Concert grand (whose struts run beside the bass
-        // dampers, at the bar's height over the bass strings).
+        // dampers, at the bar's height over the bass strings), and on the
+        // default grand with a capo bar set from G#2, which counts as from C4.
         let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
-        for (i, m) in [PianoModel::default(), built(), piano_host::load_preset(&preset).unwrap()].into_iter().enumerate() {
+        let mut early = PianoModel::default();
+        early.frame.capo_bar = true;
+        early.frame.capo_from = 44;
+        for (i, m) in [PianoModel::default(), built(), piano_host::load_preset(&preset).unwrap(), early].into_iter().enumerate() {
             let mut obs = Observation::default();
             for k in obs.keys.iter_mut() {
                 k.damper = 0.0;
@@ -3561,7 +3574,7 @@ mod tests {
     }
 
     /// The default grand and the Concert grand (whose C8 stands 9 mm from
-    /// the treble wall, its strings in sections under a capo bar), each with
+    /// the board's outline, its strings in sections under a capo bar), each with
     /// its tuning pins, and the plate's top
     /// over the pin block seen from above, as triangles (plate x along, y
     /// across; world x is −y, world y is x), for [`covers`].
@@ -3635,18 +3648,55 @@ mod tests {
 
     #[test]
     fn the_plates_rim_runs_beside_c8_clear_of_its_pins() {
-        // In front of the bar, on the default grand and the Concert grand:
-        // the plate's rim between C8's pins and the treble wall, from near
-        // the bar to near the plate's front (its pins clear of it: see
-        // `the_plate_leaves_every_tuning_pin_room`).
-        for (i, (m, pins, tops)) in plates_over_pins().iter().enumerate() {
-            let c8_pins = &pins[pins.len() - m.note(108).strings as usize..];
-            let inner = c8_pins.iter().map(|p| p.at.1 - PIN_BUSH_R).fold(f64::MAX, f64::min);
-            let front = pins.iter().map(|p| p.at.0).fold(f64::MAX, f64::min);
-            let rim = |x: f64| (0..200).any(|k| covers(tops, (x, inner - 0.0005 * k as f64)));
-            for x in [front, c8_pins[0].at.0, c8_pins[c8_pins.len() - 1].at.0] {
-                assert!(rim(x), "piano {i}: no rim beside C8's pins at x = {x:.3}");
-            }
+        // In front of the bar, along the treble wall: the plate's rim, its
+        // outer side 1 to 4 mm off the case's wall (the outer rim's face)
+        // and its inner side 1 mm clear of the tuning pins' bushings and
+        // strings at least, from the plate's front edge to the bar, which
+        // reaches it. On the default grand and the Concert grand, where it
+        // has its full width 4 mm off the wall; and on the Concert grand
+        // with a rim no thicker than its outer rim, the wall then 7 mm from
+        // C8's nearest bushing, where it gives way.
+        let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
+        let concert = piano_host::load_preset(&preset).unwrap();
+        let mut thin = concert.clone();
+        thin.rim.thickness = OUTER_RIM;
+        for (i, m) in [PianoModel::default(), concert, thin].into_iter().enumerate() {
+            let s = build(&m, None, &Options { lid: false, case: false, mics: false, ..options() });
+            let sb = m.soundboard.clone().unwrap().resolved();
+            let hx = hammer_x(&m, &sb);
+            let ends: Vec<_> = (21..=108u8).map(|k| string_ends(&m, &sb, hx, k)).collect();
+            let pins = tuning_pins(&m, &sb, &ends);
+            let case_front = pins.iter().map(|p| p.at.0).fold(f64::MAX, f64::min) - PIN_BUSH_R - 0.008;
+            // The treble wall's face over the pin block: the board's front
+            // corner on that side, the inner rim further out (plate x
+            // along, y across: world x is −y, world y is x).
+            let board = board_outline(&sb);
+            let k = front_edge(&board, &sb).unwrap();
+            let face = board[k].1.min(board[(k + 1) % board.len()].1) - rim_inner(&m, false);
+            // The room the top section's pins leave: their bushings, their
+            // strings from the pins' sides to their holes.
+            let c8 = ends[87].0;
+            let near: Vec<_> = pins.iter().filter(|p| p.at.1 < c8.1 + 0.05).collect();
+            let room = near.iter().map(|p| (p.at.1 - PIN_BUSH_R).min(p.hole.1).min(p.at.1 - PIN_R)).fold(f64::MAX, f64::min);
+            let last_row = near.iter().map(|p| p.at.0).fold(f64::MIN, f64::max);
+            let iron = rgba(IRON, 1.0);
+            let pts: Vec<(f64, f64, f64)> = s.tris.iter().filter(|v| v.color == iron).map(|v| (v.pos[1] as f64, -v.pos[0] as f64, v.pos[2] as f64)).collect();
+            // The rim: iron over the plate (not the plate itself, half a
+            // millimetre over the pin block) along the wall, among the pins.
+            let rim: Vec<_> = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.002 && p.1 < face + 0.012 && p.0 < last_row).collect();
+            assert!(!rim.is_empty(), "piano {i}: no rim along the treble wall");
+            let (out, inn) = rim.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+            let front = rim.iter().map(|p| p.0).fold(f64::MAX, f64::min);
+            let (gap, clear, width) = ((out - face) * 1e3, (room - inn) * 1e3, (inn - out) * 1e3);
+            assert!((0.9..=4.1).contains(&gap), "piano {i}: the rim {gap:.2} mm off the wall");
+            assert!(clear >= 0.95, "piano {i}: the rim {clear:.2} mm from the pins' bushings and strings");
+            assert!((2.9..=6.1).contains(&width), "piano {i}: the rim {width:.2} mm wide");
+            assert!(i == 2 || (gap > 3.9 && width > 5.9), "piano {i}: the rim {width:.2} mm wide, {gap:.2} mm off the wall, with room for it");
+            assert!((front - case_front).abs() < 0.0005, "piano {i}: the rim ends {:.2} mm from the plate's front edge", (front - case_front) * 1e3);
+            // The bar out to it: iron at the bar's height over the rim's
+            // outer side.
+            let bar_end = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.03 && p.0 > last_row).map(|p| p.1).fold(f64::MAX, f64::min);
+            assert!(bar_end < out + 0.0005, "piano {i}: the bar ends {:.2} mm short of the rim's outer side", (bar_end - out) * 1e3);
         }
     }
 
