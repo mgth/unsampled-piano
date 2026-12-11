@@ -130,10 +130,11 @@ const RIDGE_SHORT: f64 = 0.09;
 /// cm inside it on the Concert grand. Both given up to the room C8's pins
 /// leave, where a case leaves little (their bushings and strings
 /// [`RIM_CLEAR`] clear): nearer the wall, down to [`RIM_GAP`], then
-/// narrower, down to [`RIM_MIN`], under which it is left out.
+/// narrower, down to [`RIM_MIN`], under which it is left out (the plate
+/// and the bar then carried out to [`WALL`] off the wall).
 const RIM_GAP: f64 = 0.001;
-/// How far short of the rim the bar's end turns square onto it (see
-/// [`out_to_rim`]).
+/// How far short of the plate's edge the bar's end turns square onto it (see
+/// [`out_to_edge`]).
 const RIM_SQUARE: f64 = 0.001;
 const RIM_CLEAR: f64 = 0.001;
 const RIM_MIN: f64 = 0.003;
@@ -194,13 +195,13 @@ fn reach(outline: &[(f64, f64)], p: (f64, f64), u: (f64, f64)) -> f64 {
 }
 
 /// A grand's bar's middle `bar` (across, along; from the bass) taken out to
-/// the rim's outer side along the treble wall (through `o`, `n` square to
-/// it, in), and no further: its last stretch carried on straight (or cut
+/// the plate's edge along the treble wall (the rim's outer side, or the
+/// wall's clearance: through `o`, `n` square to it, in), and no further: its last stretch carried on straight (or cut
 /// back where it runs past), to [`RIM_SQUARE`] short of it, then square
 /// onto it, so that its end's face lies along the rim's side. (Its points
 /// on the strings' ends under a capo bar are kept, or dropped, never
 /// moved.)
-fn out_to_rim(bar: &mut Vec<(f64, f64)>, o: (f64, f64), n: (f64, f64)) {
+fn out_to_edge(bar: &mut Vec<(f64, f64)>, o: (f64, f64), n: (f64, f64)) {
     // How far in from the rim's outer side a point (across, along) lies.
     let d = |p: (f64, f64)| (p.1 - o.0) * n.0 + (p.0 - o.1) * n.1;
     while bar.len() > 2 && d(bar[bar.len() - 2]) <= RIM_SQUARE {
@@ -393,8 +394,8 @@ fn strut_line(model: &PianoModel, ends: &[StringEnds], place: Strut) -> ((f64, f
 
 /// A grand's bar's middle seen from above (see [`BAR_BASS`]): its line
 /// from the bass wall to the treble wall (across, along); without a capo
-/// bar, to `far` across if given (the plate's rim along the treble wall:
-/// see [`out_to_rim`]).
+/// bar, to `far` across if given (the plate's edge along the treble wall:
+/// see [`out_to_edge`]).
 fn bar_middle(model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds], board: &[(f64, f64)], far: Option<f64>) -> Vec<(f64, f64)> {
     let strike = hammers(model, sb);
     let (y_lo, y_hi) = board.iter().fold((f64::MAX, f64::MIN), |(a, z), p| (a.min(p.1), z.max(p.1)));
@@ -568,37 +569,46 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
         let r = reach(&case, p, (0.0, 1.0));
         (r < 2.0 + c8.1 - below).then(|| along(p, (0.0, 1.0), r))
     };
-    let rim = match (grand, wall_at(case_front + 0.006), wall_at(c8.0)) {
+    let face = match (grand, wall_at(case_front + 0.006), wall_at(c8.0)) {
         (true, Some(e0), Some(e1)) => {
             let l = (e1.0 - e0.0).hypot(e1.1 - e0.1).max(1e-9);
             let u = ((e1.0 - e0.0) / l, (e1.1 - e0.1) / l);
             // (In: towards the bass, the case's inside.)
             let n = if u.0 >= 0.0 { (-u.1, u.0) } else { (u.1, -u.0) };
-            let f0 = (e0.0 - n.0 * wall_in, e0.1 - n.1 * wall_in);
-            let (on, depth) = (|q: (f64, f64)| (q.0 - f0.0) * u.0 + (q.1 - f0.1) * u.1, |q: (f64, f64)| (q.0 - f0.0) * n.0 + (q.1 - f0.1) * n.1);
-            let room = pins
-                .iter()
-                .filter(|p| (-0.01..=l + 0.01).contains(&on(p.at)) || (-0.01..=l + 0.01).contains(&on(p.hole)))
-                .map(|p| (depth(p.at) - PIN_BUSH_R).min(depth(p.hole)))
-                .fold(f64::MAX, f64::min)
-                - RIM_CLEAR;
-            let w = RIDGE_W.min(room - RIM_GAP);
-            (w >= RIM_MIN).then(|| {
-                let out = (room - w).min(WALL);
-                let mid = out + w / 2.0;
-                ((f0.0 + n.0 * mid, f0.1 + n.1 * mid), u, n, w, out)
-            })
+            Some(((e0.0 - n.0 * wall_in, e0.1 - n.1 * wall_in), u, n, l))
         }
         _ => None,
     };
+    let rim = face.and_then(|(f0, u, n, l)| {
+        let (on, depth) = (|q: (f64, f64)| (q.0 - f0.0) * u.0 + (q.1 - f0.1) * u.1, |q: (f64, f64)| (q.0 - f0.0) * n.0 + (q.1 - f0.1) * n.1);
+        let room = pins
+            .iter()
+            .filter(|p| (-0.01..=l + 0.01).contains(&on(p.at)) || (-0.01..=l + 0.01).contains(&on(p.hole)))
+            .map(|p| (depth(p.at) - PIN_BUSH_R).min(depth(p.hole)))
+            .fold(f64::MAX, f64::min)
+            - RIM_CLEAR;
+        let w = RIDGE_W.min(room - RIM_GAP);
+        (w >= RIM_MIN).then(|| {
+            let out = (room - w).min(WALL);
+            let mid = out + w / 2.0;
+            ((f0.0 + n.0 * mid, f0.1 + n.1 * mid), u, n, w, out)
+        })
+    });
+    // The plate's edge along the treble wall, which it is carried out to
+    // over the inner rim and the bar's treble end with it: the rim's outer
+    // side, or without one (C8's pins too near the wall) [`WALL`] off the
+    // wall's face (a point on it, its direction, the way in, how far in).
+    let edge = face.map(|(f0, u, n, _)| {
+        let d = rim.map_or(WALL, |r| r.4);
+        ((f0.0 + n.0 * d, f0.1 + n.1 * d), u, n, d)
+    });
     let under = |m: u8| ends[(m - 21) as usize].2 + BAR_OVER;
-    // (Straight to the rim along the treble wall without a capo bar, where
-    // there is one, `far` across where it passes C8; out to it and no
-    // further.)
-    let far = rim.map(|(m0, u, n, w, _)| m0.1 + u.1 * (c8.0 - m0.0) / u.0 - n.1 * w / 2.0);
+    // (Straight to the plate's edge along the treble wall without a capo
+    // bar, `far` across where it passes C8; out to it and no further.)
+    let far = edge.map(|(o, u, _, _)| o.1 + u.1 * (c8.0 - o.0) / u.0);
     let mut bar_xy: Vec<(f64, f64)> = if grand { bar_middle(model, sb, ends, &board, far) } else { Vec::new() };
-    if let (true, Some((m0, _, n, w, _))) = (bar_xy.len() >= 2, rim) {
-        out_to_rim(&mut bar_xy, (m0.0 - n.0 * w / 2.0, m0.1 - n.1 * w / 2.0), n);
+    if let (true, Some((o, _, n, _))) = (bar_xy.len() >= 2, edge) {
+        out_to_edge(&mut bar_xy, o, n);
     }
     // Where a line from `p` along `u` meets the bar.
     let meet = |p: (f64, f64), u: (f64, f64)| meet_bar(&bar_xy, p, u);
@@ -894,7 +904,11 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
                 let k = nose.len();
                 let (a, z) = ((nose[0].0 - nose[1].0, nose[0].1 - nose[1].1), (nose[k - 1].0 - nose[k - 2].0, nose[k - 1].1 - nose[k - 2].1));
                 nose[0] = (nose[0].0 + a.0 / 2.0, nose[0].1 + a.1 / 2.0);
-                nose[k - 1] = (nose[k - 1].0 + z.0 / 2.0, nose[k - 1].1 + z.1 / 2.0);
+                // (Half a key on past the last, but no further than the
+                // bar's end: it is cast with it.)
+                let end = bar_xy.last().map_or(f64::MIN, |p| p.0);
+                let f = if z.1 < -1e-12 { 0.5f64.min(((nose[k - 1].1 - end) / -z.1).max(0.0)) } else { 0.5 };
+                nose[k - 1] = (nose[k - 1].0 + z.0 * f, nose[k - 1].1 + z.1 * f);
                 let z = ends[(capo[m] - 21) as usize].2;
                 b.wall(&nose, false, -CAPO_NOSE / 2.0, CAPO_NOSE / 2.0, z + 0.0005, &|_| z + BAR_OVER + 0.002, c);
             }
@@ -931,14 +945,16 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
         // the bar to the plate's front edge, on the plate carried out from
         // the pin block over the inner rim to the rim's outer side, from
         // the plate's front edge to the bar's back.
-        if let Some((m0, u, n, w, out)) = rim {
+        if let Some((m0, u, _, w, _)) = rim {
             let start = meet(m0, u);
             let len = ((start.0 - case_front) / u.0).max(0.0);
             if len >= 0.02 {
                 ridge(start, u, len, w);
             }
-            let f0 = (m0.0 - n.0 * (out + w / 2.0), m0.1 - n.1 * (out + w / 2.0));
-            let (s0, s1) = ((case_front - f0.0) / u.0, (bar_x(start.1) + BAR_W / 2.0 - f0.0) / u.0);
+        }
+        if let Some((o, u, n, out)) = edge {
+            let f0 = (o.0 - n.0 * out, o.1 - n.1 * out);
+            let (s0, s1) = ((case_front - f0.0) / u.0, (bar_x(meet(o, u).1) + BAR_W / 2.0 - f0.0) / u.0);
             // (Onto the pin block by 2 mm, over it by half a millimetre.)
             let (d0, d1) = (out, wall_in + 0.002);
             if d1 > d0 + 1e-4 && s1 > s0 {
