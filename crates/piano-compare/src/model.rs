@@ -94,8 +94,9 @@ mod tests {
     /// preset and keeps whatever else of its listening they leave (as the
     /// offline benchmark does), the strike pass's bench puts the whole
     /// listening back to its own (the equaliser, the room, the Simple
-    /// page's lid, space and touch). What the strike bench hears of the
-    /// compare tool's model is what it hears of the preset.
+    /// page's lid, space and touch). On the shipped instruments the compare
+    /// tool's model is the preset with the built-in texts laid over it, and
+    /// the strike bench hears it as it hears the preset.
     #[test]
     fn the_bench_built_in_is_the_bench_read_from_its_files() {
         use piano_technician::render::bench_model;
@@ -107,6 +108,8 @@ mod tests {
             let f = f.unwrap().path();
             if f.extension().is_some_and(|e| e == "toml") {
                 let m = piano_host::load_preset(&f).unwrap();
+                let built_in = piano_technician::render::LISTENING.iter().fold(m, |m, (_, text)| piano_host::overlay_preset(&m, text).unwrap());
+                assert!(with_listening(&root, m).unwrap() == built_in, "{}: the compare tool lays the bench's files", f.display());
                 assert!(bench_model(&with_listening(&root, m).unwrap()).unwrap() == bench_model(&m).unwrap(), "{}", f.display());
             }
         }
