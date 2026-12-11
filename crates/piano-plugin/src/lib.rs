@@ -49,13 +49,6 @@ pub struct Piano {
     piece: Vec<TimedEvent>,
     editor_state: Arc<EguiEditorState>,
     supervisor: Option<std::thread::JoinHandle<()>>,
-    /// The latency last reported to the host: the limiter's look-ahead.
-    latency: u32,
-    /// A latency change was reported while playing: the host's next
-    /// reactivation is the restart it asks for.
-    latency_restart: bool,
-    /// The process mode of the last activation.
-    mode: Option<ProcessMode>,
 }
 
 impl Default for Piano {
@@ -76,9 +69,6 @@ impl Default for Piano {
             piece: Vec::with_capacity(MAX_EVENTS),
             editor_state: editor::state(),
             supervisor: None,
-            latency: 0,
-            latency_restart: false,
-            mode: None,
         }
     }
 }
@@ -143,23 +133,6 @@ impl Plugin for Piano {
         context: &mut impl ActivateContext<Self>,
     ) -> bool {
         let params = &self.shared.params;
-        // The restart a host makes for a latency change reported while
-        // playing (CLAP), at the same rate and mode, with no state restored
-        // meanwhile: the instrument stays as it plays, held notes, pedals
-        // and ringing strings. Any other activation (offline render, new
-        // rate, restored project) starts a fresh instrument from the state.
-        let for_latency = std::mem::take(&mut self.latency_restart)
-            && buffer_config.sample_rate as f64 == self.sample_rate
-            && self.mode == Some(buffer_config.process_mode)
-            && !params.restored.load(Ordering::Acquire)
-            && self.shared.control.lock().unwrap().is_some();
-        self.mode = Some(buffer_config.process_mode);
-        if let Some(slot) = self.slot.as_ref().filter(|_| for_latency) {
-            // The delay the settings ask for, which the next block takes.
-            self.latency = slot.latency_for(&params.model()) as u32;
-            context.set_latency_samples(self.latency);
-            return true;
-        }
         params.restored.store(false, Ordering::Release);
         let model = params.model();
         self.sample_rate = buffer_config.sample_rate as f64;
@@ -170,9 +143,13 @@ impl Plugin for Piano {
         self.sent = params.live.iter().map(|(_, p)| p.value()).collect();
         *self.shared.control.lock().unwrap() = Some(control);
         // The limiter's look-ahead delays the output: the host aligns the
-        // track with it.
-        self.latency = slot.latency_for(&model) as u32;
-        context.set_latency_samples(self.latency);
+        // track with the delay the settings ask for now. It is reported
+        // here only: a change while playing (CLAP) would make the host
+        // restart the plugin, and a restart builds a fresh instrument,
+        // dropping held notes and ringing strings. A look-ahead changed
+        // while playing takes effect at once; the host's compensation
+        // follows at the next activation (an offline render reactivates).
+        context.set_latency_samples(slot.latency_for(&model) as u32);
         self.slot = Some(slot);
         if self.supervisor.is_none() {
             let shared = self.shared.clone();
@@ -246,12 +223,6 @@ impl Plugin for Piano {
             done += n;
         }
         slot.report_load((start.elapsed().as_secs_f64() * self.sample_rate / frames.max(1) as f64) as f32);
-        let latency = slot.latency() as u32;
-        if latency != self.latency {
-            self.latency = latency;
-            self.latency_restart = true;
-            context.set_latency_samples(latency);
-        }
         // Strings and room ring after the last note.
         ProcessStatus::KeepAlive
     }
@@ -299,32 +270,25 @@ mod tests {
     }
 
     /// The latency reported at activation is the look-ahead the settings
-    /// ask for, whether it changed while inactive or the instrument is kept
-    /// for a latency restart (review of #110, remark 26); a restored state
-    /// or another process mode starts a fresh instrument (remark 25).
+    /// ask for, changed while inactive included (review of #110, remark
+    /// 26); every activation builds a fresh instrument from the state
+    /// (remark 25).
     #[test]
     fn activation_reports_the_configured_look_ahead() {
         let mut piano = Piano::default();
-        let report = |piano: &mut Piano, mode| {
+        let report = |piano: &mut Piano| {
             let mut host = Host(Cell::new(None));
-            let config = BufferConfig { sample_rate: 48_000.0, min_buffer_size: None, max_buffer_size: 512, process_mode: mode };
+            let config = BufferConfig { sample_rate: 48_000.0, min_buffer_size: None, max_buffer_size: 512, process_mode: ProcessMode::Realtime };
             assert!(piano.activate(&Piano::AUDIO_IO_LAYOUTS[0], &config, &mut host));
             host.0.get()
         };
-        assert_eq!(report(&mut piano, ProcessMode::Realtime), Some(0));
-        // Changed while inactive.
+        assert_eq!(report(&mut piano), Some(0));
         lookahead(&piano, 2.0);
-        assert_eq!(report(&mut piano, ProcessMode::Realtime), Some(96));
-        // A latency restart keeps the instrument and reports the new delay.
-        lookahead(&piano, 3.0);
-        piano.latency_restart = true;
-        assert_eq!(report(&mut piano, ProcessMode::Realtime), Some(144));
-        assert!(!piano.latency_restart);
-        // A restored state, even on a latency restart: a fresh instrument
-        // (it takes the restored flag).
-        piano.latency_restart = true;
+        assert_eq!(report(&mut piano), Some(96));
+        assert_eq!(report(&mut piano), Some(96));
         piano.shared.params.restored.store(true, Ordering::Release);
-        assert_eq!(report(&mut piano, ProcessMode::Realtime), Some(144));
+        lookahead(&piano, 3.0);
+        assert_eq!(report(&mut piano), Some(144));
         assert!(!piano.shared.params.restored.load(Ordering::Acquire));
     }
 }

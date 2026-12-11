@@ -159,12 +159,6 @@ impl EngineSlot {
         }
     }
 
-    /// The output's delay (samples): the limiter's look-ahead when it is on
-    /// (a plugin reports it to its host).
-    pub fn latency(&self) -> usize {
-        self.limiter.latency()
-    }
-
     /// The delay the output stage will have for `model`'s settings, before
     /// any block went through it.
     pub fn latency_for(&self, model: &piano_core::params::PianoModel) -> usize {

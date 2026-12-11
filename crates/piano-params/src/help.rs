@@ -61,7 +61,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "The gain the loudest of the next L + 1 samples needs (a sliding maximum), averaged over \
          L + 1 samples: a ramp that reaches each peak's need at the peak, the output delayed by L \
          samples. At most 5 ms. A change while playing crossfades from the old delay to the new one \
-         over 5 ms; the plugin reports the delay to its host (docs/limiter.md).",
+         over 5 ms. The plugin reports the delay to its host when activated; a \
+         change while playing reaches the host's compensation at the next activation (docs/limiter.md).",
     ),
     // The recording chain's compressor (piano_core::dynamics, docs/limiter.md).
     (
