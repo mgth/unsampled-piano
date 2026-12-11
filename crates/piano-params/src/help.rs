@@ -58,10 +58,10 @@ const HELP: &[(&str, &str, &str)] = &[
          instead of at once, which keeps a hard-pushed output clean. The sound is delayed by as much. \
          0 (no delay) by default; 1–2 ms when the output is pushed into the limiter, with the \
          compressor above all. Part of the recording chain, not of the piano.",
-        "The smallest gain the next L + 1 samples need (a sliding minimum), averaged over L + 1 \
-         samples: a ramp that reaches each peak's need at the peak, the output delayed by L samples. \
-         At most 5 ms. A change while playing starts the delay line again from silence (a short gap); \
-         the plugin does not report the delay to the host (docs/limiter.md).",
+        "The gain the loudest of the next L + 1 samples needs (a sliding maximum), averaged over \
+         L + 1 samples: a ramp that reaches each peak's need at the peak, the output delayed by L \
+         samples. At most 5 ms. A change while playing crossfades from the old delay to the new one \
+         over 5 ms; the plugin reports the delay to its host (docs/limiter.md).",
     ),
     // The recording chain's compressor (piano_core::dynamics, docs/limiter.md).
     (
@@ -73,8 +73,9 @@ const HELP: &[(&str, &str, &str)] = &[
          when asked. With it, give the limiter 1–2 ms of look-ahead.",
         "Feed-forward, every channel alike: the largest sample's level through a static curve \
          (threshold, ratio, 6 dB soft knee), the gain reduction smoothed in dB (attack while it grows, \
-         release while it falls), then the make-up gain. On, off and the make-up move over 20 ms; off, \
-         the output is the input bit for bit. A matter of taste, never a value measured on a piano.",
+         release while it falls), then the make-up gain. On, off and the make-up move over 20 ms (fading \
+         out, with the settings it had when on); off, the output is the input bit for bit. A preset that \
+         has it on starts with it on. A matter of taste, never a value measured on a piano.",
     ),
     (
         "compressor.threshold_db",

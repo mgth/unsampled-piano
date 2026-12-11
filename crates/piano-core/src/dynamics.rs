@@ -14,8 +14,11 @@
 //! smoothed in dB, with `attack_ms` while it grows and `release_ms` while it
 //! falls (the "smooth branching" detector of Giannoulis, Massberg and Reiss,
 //! JAES 2012). `makeup_db` is added after. Switching it on or off, and the
-//! make-up gain, move over 20 ms: no jump. Off, and once that ramp has run
-//! out, the output is the input, bit for bit.
+//! make-up gain, move over 20 ms: no jump. While it fades out it keeps
+//! computing with the settings it had when on, so the gain only moves
+//! between the compressed one and unity, never above both. Off, and once
+//! that ramp has run out, the output is the input, bit for bit. A stage
+//! made for a model that has it on starts on, at its make-up gain.
 
 /// Knee width (dB): the curve bends over this range around the threshold.
 const KNEE_DB: f64 = 6.0;
@@ -24,7 +27,7 @@ const SMOOTH_S: f64 = 0.02;
 
 /// The compressor's settings (live parameters `compressor.*`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default, try_from = "CompressorSaved"))]
 pub struct Compressor {
     /// 0 off, 1 on (a number, like `limiter`, so that it is live).
     pub enabled: f64,
@@ -69,6 +72,60 @@ impl Default for Compressor {
     }
 }
 
+impl Compressor {
+    /// An error naming the first value that is not finite
+    /// (`compressor.ratio`).
+    pub fn check_finite(&self) -> Result<(), String> {
+        let c = self;
+        for (name, v) in [
+            ("enabled", c.enabled),
+            ("threshold_db", c.threshold_db),
+            ("ratio", c.ratio),
+            ("attack_ms", c.attack_ms),
+            ("release_ms", c.release_ms),
+            ("makeup_db", c.makeup_db),
+        ] {
+            if !v.is_finite() {
+                return Err(format!("compressor.{name} is not a finite number ({v})"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A saved compressor: a missing value takes its default; one that is not
+/// finite is an error naming it.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(default)]
+struct CompressorSaved {
+    enabled: f64,
+    threshold_db: f64,
+    ratio: f64,
+    attack_ms: f64,
+    release_ms: f64,
+    makeup_db: f64,
+}
+
+#[cfg(feature = "serde")]
+impl Default for CompressorSaved {
+    fn default() -> Self {
+        let c = Compressor::OFF;
+        Self { enabled: c.enabled, threshold_db: c.threshold_db, ratio: c.ratio, attack_ms: c.attack_ms, release_ms: c.release_ms, makeup_db: c.makeup_db }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<CompressorSaved> for Compressor {
+    type Error = String;
+
+    fn try_from(s: CompressorSaved) -> Result<Self, String> {
+        let c = Compressor { enabled: s.enabled, threshold_db: s.threshold_db, ratio: s.ratio, attack_ms: s.attack_ms, release_ms: s.release_ms, makeup_db: s.makeup_db };
+        c.check_finite()?;
+        Ok(c)
+    }
+}
+
 /// Time constant `secs` as a one-pole coefficient at `sr`.
 fn pole(secs: f64, sr: f64) -> f64 {
     (-1.0 / (secs.max(1e-5) * sr)).exp()
@@ -77,6 +134,8 @@ fn pole(secs: f64, sr: f64) -> f64 {
 pub struct CompressorStage {
     sample_rate: f64,
     smooth: f64,
+    /// The settings while it was last on (used while it fades out).
+    last: Compressor,
     /// Gain reduction (dB, ≤ 0) as smoothed.
     reduction_db: f64,
     /// How much of the stage is in (0 off … 1 on) and the make-up (linear).
@@ -85,28 +144,49 @@ pub struct CompressorStage {
 }
 
 impl CompressorStage {
-    pub fn new(sample_rate: f64) -> Self {
-        Self { sample_rate, smooth: pole(SMOOTH_S, sample_rate), reduction_db: 0.0, wet: 0.0, makeup: 1.0 }
+    /// A stage starting with `c`: on and at its make-up gain if `c` is on
+    /// (a preset that has it), else off.
+    pub fn new(sample_rate: f64, c: &Compressor) -> Self {
+        let mut s = Self { sample_rate, smooth: pole(SMOOTH_S, sample_rate), last: Compressor::OFF, reduction_db: 0.0, wet: 0.0, makeup: 1.0 };
+        if Self::usable(c) {
+            s.last = *c;
+            s.wet = 1.0;
+            s.makeup = Self::makeup_gain(c);
+        }
+        s
+    }
+
+    fn usable(c: &Compressor) -> bool {
+        c.is_on() && [c.threshold_db, c.ratio, c.attack_ms, c.release_ms, c.makeup_db].iter().all(|v| v.is_finite())
+    }
+
+    fn makeup_gain(c: &Compressor) -> f64 {
+        10f64.powf(c.makeup_db.clamp(-24.0, 48.0) / 20.0)
     }
 
     /// Compresses the channels in place, all alike; returns the largest
     /// gain reduction of the block (dB, ≥ 0), make-up apart.
     pub fn process(&mut self, out: &mut [&mut [f32]], c: &Compressor) -> f64 {
-        let on = c.is_on() && [c.threshold_db, c.ratio, c.attack_ms, c.release_ms, c.makeup_db].iter().all(|v| v.is_finite());
+        let on = Self::usable(c);
+        if on {
+            self.last = *c;
+        }
         let target_wet = if on { 1.0 } else { 0.0 };
         if !on && self.wet == 0.0 {
             self.reduction_db = 0.0;
             self.makeup = 1.0;
             return 0.0;
         }
-        let makeup_target = if on { 10f64.powf(c.makeup_db.clamp(-24.0, 48.0) / 20.0) } else { self.makeup };
+        // Fading out: the curve, times and make-up it had when on.
+        let c = self.last;
+        let makeup_target = Self::makeup_gain(&c);
         let (att, rel) = (pole(c.attack_ms / 1000.0, self.sample_rate), pole(c.release_ms / 1000.0, self.sample_rate));
         let len = out.first().map_or(0, |o| o.len());
         let mut most = 0.0f64;
         for t in 0..len {
             let peak = out.iter().fold(0.0f32, |m, o| m.max(o[t].abs())) as f64;
             let x = 20.0 * peak.max(1e-9).log10();
-            let want = if on { c.curve_db(x) - x } else { 0.0 };
+            let want = c.curve_db(x) - x;
             let k = if want < self.reduction_db { att } else { rel };
             self.reduction_db = k * self.reduction_db + (1.0 - k) * want;
             self.wet = self.smooth * self.wet + (1.0 - self.smooth) * target_wet;
@@ -151,7 +231,7 @@ mod tests {
     fn a_steady_tone_settles_on_the_curve() {
         let sr = 48_000.0;
         let c = Compressor { enabled: 1.0, threshold_db: -24.0, ratio: 3.0, makeup_db: 2.0, ..Compressor::OFF };
-        let mut st = CompressorStage::new(sr);
+        let mut st = CompressorStage::new(sr, &Compressor::OFF);
         let mut l = tone(sr, 10f64.powf(-12.0 / 20.0), 96_000);
         let mut r = l.clone();
         st.process(&mut [&mut l, &mut r], &c);
@@ -167,7 +247,7 @@ mod tests {
     #[test]
     fn off_is_transparent_and_switching_does_not_jump() {
         let sr = 48_000.0;
-        let mut st = CompressorStage::new(sr);
+        let mut st = CompressorStage::new(sr, &Compressor::OFF);
         let a = tone(sr, 0.5, 4800);
         let mut l = a.clone();
         let mut r = a.clone();
@@ -188,5 +268,36 @@ mod tests {
         let (mut l4, mut r4) = (dc.clone(), dc.clone());
         st.process(&mut [&mut l4, &mut r4], &Compressor::OFF);
         assert_eq!(l4, dc);
+    }
+
+    /// Switched off with a heavy setting on a steady full-scale input: the
+    /// level goes from the compressed one to the input's without passing
+    /// above either (review of #110, remark 2).
+    #[test]
+    fn switching_off_does_not_overshoot() {
+        let sr = 48_000.0;
+        let hard = Compressor { enabled: 1.0, threshold_db: -30.0, ratio: 4.0, release_ms: 10.0, makeup_db: 16.0, ..Compressor::OFF };
+        let mut st = CompressorStage::new(sr, &hard);
+        let (mut l, mut r) = (vec![1.0f32; 48_000], vec![1.0f32; 48_000]);
+        st.process(&mut [&mut l, &mut r], &hard);
+        let settled = l[47_999];
+        let (mut l, mut r) = (vec![1.0f32; 48_000], vec![1.0f32; 48_000]);
+        st.process(&mut [&mut l, &mut r], &Compressor::OFF);
+        let top = l.iter().fold(0.0f32, |m, &v| m.max(v));
+        assert!(top <= settled.max(1.0) * (1.0 + 1e-6), "{top} after {settled}");
+        assert_eq!(l[47_999], 1.0);
+    }
+
+    /// A stage made for a model that has it on starts at its make-up gain:
+    /// the first note is treated like a later one (remark 14).
+    #[test]
+    fn it_starts_on_when_the_preset_has_it() {
+        let sr = 48_000.0;
+        let c = Compressor { enabled: 1.0, ratio: 1.0, makeup_db: 12.0, ..Compressor::OFF };
+        let mut st = CompressorStage::new(sr, &c);
+        let (mut l, mut r) = (vec![0.1f32; 480], vec![0.1f32; 480]);
+        st.process(&mut [&mut l, &mut r], &c);
+        let want = 0.1 * 10f32.powf(12.0 / 20.0);
+        assert!((l[0] - want).abs() < 1e-4 && (l[479] - want).abs() < 1e-4, "{} {}", l[0], l[479]);
     }
 }

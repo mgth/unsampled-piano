@@ -9,8 +9,13 @@
 //! every output), over 100 ms steps. Short-term: the last 30 steps.
 //! Integrated: 400 ms blocks every 100 ms, gated at −70 LUFS and then 10 LU
 //! under the loudness of the blocks above −70, kept in a histogram of
-//! 0.1 LU bins (so its result is within 0.05 LU of the exact gating). No
-//! allocation after [`Loudness::new`].
+//! 0.01 LU bins: a block counts when its bin's centre passes the gate, so
+//! only blocks within 0.005 LU of the relative gate can be counted on the
+//! wrong side of it. After a reset the first block counts only once 400 ms
+//! have been measured wholly after it (the short-term loudness goes on
+//! with its history). A channel that comes back (one output per microphone
+//! again) starts its filters from rest. No allocation after
+//! [`Loudness::new`].
 
 /// Up to this many channels are measured (the others are ignored).
 pub const MAX_CHANNELS: usize = crate::mics::MAX_MICS;
@@ -22,8 +27,8 @@ const SHORT: usize = 30;
 const BLOCK: usize = 4;
 /// Histogram of the gating blocks' loudness: from −70 LUFS, 0.1 LU bins.
 const HIST_FLOOR: f64 = -70.0;
-const HIST_BIN: f64 = 0.1;
-const HIST_BINS: usize = 900;
+const HIST_BIN: f64 = 0.01;
+const HIST_BINS: usize = 9000;
 
 /// Loudness (LUFS) of a mean square summed over the channels.
 fn lufs(power: f64) -> f64 {
@@ -63,6 +68,11 @@ pub struct Loudness {
     /// Samples and summed squares of the step being filled.
     in_step: usize,
     acc: f64,
+    /// Steps measured wholly since the last reset (the one under way when
+    /// it came does not count), and the channels of the last block.
+    fresh: usize,
+    partial_before_reset: bool,
+    channels: usize,
     /// Mean squares of the last steps (ring), and how many were filled.
     steps: [f64; SHORT],
     next: usize,
@@ -82,6 +92,9 @@ impl Loudness {
             step_len: ((STEP_S * sample_rate).round() as usize).max(1),
             in_step: 0,
             acc: 0.0,
+            fresh: 0,
+            partial_before_reset: false,
+            channels: 0,
             steps: [0.0; SHORT],
             next: 0,
             filled: 0,
@@ -95,6 +108,12 @@ impl Loudness {
     /// Measures a block: every channel the same length.
     pub fn process(&mut self, channels: &[&[f32]]) {
         let n_ch = channels.len().min(MAX_CHANNELS);
+        if n_ch > self.channels {
+            for st in &mut self.state[self.channels..n_ch] {
+                *st = [[0.0; 4]; 2];
+            }
+        }
+        self.channels = n_ch;
         let len = channels.first().map_or(0, |c| c.len());
         let mut t = 0;
         while t < len {
@@ -127,9 +146,14 @@ impl Loudness {
         self.filled = (self.filled + 1).min(SHORT);
         self.acc = 0.0;
         self.in_step = 0;
+        if self.partial_before_reset {
+            self.partial_before_reset = false;
+        } else {
+            self.fresh = (self.fresh + 1).min(BLOCK);
+        }
         // Short-term: the last 3 s (the steps not yet filled count as silence).
         self.short_term = Some(lufs(self.steps.iter().sum::<f64>() / SHORT as f64));
-        if self.filled >= BLOCK {
+        if self.filled >= BLOCK && self.fresh >= BLOCK {
             let block = (1..=BLOCK).map(|k| self.steps[(self.next + SHORT - k) % SHORT]).sum::<f64>() / BLOCK as f64;
             let l = lufs(block);
             if l > HIST_FLOOR {
@@ -149,7 +173,8 @@ impl Loudness {
             return None;
         }
         let relative = lufs(p / n as f64) - 10.0;
-        let from = (((relative - HIST_FLOOR) / HIST_BIN).ceil().max(0.0) as usize).min(HIST_BINS);
+        // The first bin whose centre is at or above the gate.
+        let from = ((((relative - HIST_FLOOR) / HIST_BIN) - 0.5).ceil().max(0.0) as usize).min(HIST_BINS);
         let (n, p) = self.hist_n[from..].iter().zip(self.hist_power[from..].iter()).fold((0u64, 0.0), |(n, p), (&c, &s)| (n + c as u64, p + s));
         (n > 0).then(|| lufs(p / n as f64))
     }
@@ -170,6 +195,8 @@ impl Loudness {
         self.hist_n.fill(0);
         self.hist_power.fill(0.0);
         self.integrated = None;
+        self.fresh = 0;
+        self.partial_before_reset = self.in_step > 0;
     }
 }
 
@@ -231,5 +258,38 @@ mod tests {
         let i = m.integrated().unwrap();
         assert!((i + 20.0).abs() < 0.3, "{i}");
         assert!((m.short_term().unwrap() + 40.0).abs() < 0.1);
+    }
+
+    /// A reset after a loud passage: the next 100 ms of silence give no
+    /// integrated loudness, the loud samples before it do not count
+    /// (review of #110, remark 5); the short-term loudness keeps them.
+    #[test]
+    fn a_reset_forgets_what_came_before() {
+        let sr = 48_000.0;
+        let mut m = Loudness::new(sr);
+        let loud = sine(sr, 1000.0, -12.0, 2.05);
+        m.process(&[&loud, &loud]);
+        m.reset_integrated();
+        let quiet = vec![0.0f32; 4800];
+        m.process(&[&quiet, &quiet]);
+        assert_eq!(m.integrated(), None);
+        assert!(m.short_term().unwrap() > -20.0);
+        let rest = vec![0.0f32; 48_000];
+        m.process(&[&rest, &rest]);
+        assert_eq!(m.integrated(), None);
+    }
+
+    /// Blocks just above the relative gate count: 5 s at −12 and 5 s at
+    /// −24.75 dBFS read as the exact gating does (≈ −14.8 LUFS; remark 10).
+    #[test]
+    fn blocks_just_above_the_gate_count() {
+        let sr = 48_000.0;
+        let mut m = Loudness::new(sr);
+        let a = sine(sr, 1000.0, -12.0, 5.0);
+        let b = sine(sr, 1000.0, -24.75, 5.0);
+        m.process(&[&a, &a]);
+        m.process(&[&b, &b]);
+        let i = m.integrated().unwrap();
+        assert!((i + 14.8).abs() < 0.15, "{i}");
     }
 }

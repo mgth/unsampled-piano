@@ -49,6 +49,8 @@ pub struct Piano {
     piece: Vec<TimedEvent>,
     editor_state: Arc<EguiEditorState>,
     supervisor: Option<std::thread::JoinHandle<()>>,
+    /// The latency last reported to the host: the limiter's look-ahead.
+    latency: u32,
 }
 
 impl Default for Piano {
@@ -69,6 +71,7 @@ impl Default for Piano {
             piece: Vec::with_capacity(MAX_EVENTS),
             editor_state: editor::state(),
             supervisor: None,
+            latency: 0,
         }
     }
 }
@@ -130,7 +133,7 @@ impl Plugin for Piano {
         &mut self,
         _layout: &AudioIOLayout,
         buffer_config: &BufferConfig,
-        _context: &mut impl ActivateContext<Self>,
+        context: &mut impl ActivateContext<Self>,
     ) -> bool {
         let params = &self.shared.params;
         params.restored.store(false, Ordering::Release);
@@ -142,6 +145,10 @@ impl Plugin for Piano {
         // The engine starts with the model, live values included.
         self.sent = params.live.iter().map(|(_, p)| p.value()).collect();
         *self.shared.control.lock().unwrap() = Some(control);
+        // The limiter's look-ahead delays the output: the host aligns the
+        // track with it.
+        self.latency = slot.latency_for(&model) as u32;
+        context.set_latency_samples(self.latency);
         self.slot = Some(slot);
         if self.supervisor.is_none() {
             let shared = self.shared.clone();
@@ -215,6 +222,11 @@ impl Plugin for Piano {
             done += n;
         }
         slot.report_load((start.elapsed().as_secs_f64() * self.sample_rate / frames.max(1) as f64) as f32);
+        let latency = slot.latency() as u32;
+        if latency != self.latency {
+            self.latency = latency;
+            context.set_latency_samples(latency);
+        }
         // Strings and room ring after the last note.
         ProcessStatus::KeepAlive
     }

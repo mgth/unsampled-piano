@@ -95,6 +95,10 @@ pub struct EngineSlot {
     compressor: piano_core::dynamics::CompressorStage,
     limiter: piano_core::limiter::Limiter,
     loudness: piano_core::loudness::Loudness,
+    /// The output stage's settings as they stand at the block's start
+    /// (the engine's live model as of then); this block's changes apply
+    /// from their own frames.
+    stage: piano_core::params::PianoModel,
     /// The engines' state for the interface: this block's, the most of
     /// every block since it was last published, and the samples since.
     observation: Box<piano_core::Observation>,
@@ -121,6 +125,7 @@ impl EngineSlot {
         shared: Arc<Shared>,
     ) -> Self {
         let cfg = *engine.config();
+        let stage = *engine.live_model();
         Self {
             current: engine,
             retiring: std::array::from_fn(|_| None),
@@ -144,13 +149,26 @@ impl EngineSlot {
             sample_rate: cfg.sample_rate,
             shared,
             doubled_seen: 0,
-            compressor: piano_core::dynamics::CompressorStage::new(cfg.sample_rate),
+            compressor: piano_core::dynamics::CompressorStage::new(cfg.sample_rate, &stage.compressor),
             limiter: piano_core::limiter::Limiter::new(cfg.sample_rate),
             loudness: piano_core::loudness::Loudness::new(cfg.sample_rate),
+            stage,
             observation: Box::default(),
             held: Box::default(),
             since_observed: 0,
         }
+    }
+
+    /// The output's delay (samples): the limiter's look-ahead when it is on
+    /// (a plugin reports it to its host).
+    pub fn latency(&self) -> usize {
+        self.limiter.latency()
+    }
+
+    /// The delay the output stage will have for `model`'s settings, before
+    /// any block went through it.
+    pub fn latency_for(&self, model: &piano_core::params::PianoModel) -> usize {
+        if model.limiter >= 0.5 { self.limiter.lookahead_samples(model.limiter_lookahead_ms) } else { 0 }
     }
 
     /// The engine new notes go to.
@@ -366,24 +384,60 @@ impl EngineSlot {
         }
     }
 
-    /// The compressor and the limiter (when on) on the engines' sum, then
-    /// the meters: samples above full scale, the peak, the gain reductions
-    /// and the loudness, for the status.
+    /// The compressor and the limiter on the engines' sum, each span of the
+    /// block with the settings in force from its first frame (a change
+    /// applies at its event's frame), then the meters: samples above full
+    /// scale, the peak, the gain reductions and the loudness, for the
+    /// status. Under the denormal guard: the filters' tails decay there.
     fn output_stage(&mut self, out: &mut [&mut [f32]]) {
-        let live = self.current.live_model();
-        let squeezed = self.compressor.process(out, &live.compressor);
+        let _guard = piano_core::denormal::DenormalGuard::new();
+        let len = out.first().map_or(0, |o| o.len());
+        let n_ch = out.len();
+        if self.swapped {
+            // A new instrument brings its own settings.
+            self.stage = *self.current.live_model();
+        }
+        let (mut squeezed, mut lowest) = (0.0f64, 1.0f32);
+        let mut from = 0usize;
+        let mut k = 0usize;
+        loop {
+            // The changes at `from`, then the span up to the next one.
+            while k < self.ev_new.len() {
+                let e = self.ev_new[k];
+                let at = (e.frame as usize).min(len);
+                if at > from {
+                    break;
+                }
+                if let Event::Param { id, value } = e.event
+                    && is_stage_param(id)
+                {
+                    id.set(&mut self.stage, value as f64);
+                }
+                k += 1;
+            }
+            let to = if k < self.ev_new.len() { (self.ev_new[k].frame as usize).min(len) } else { len };
+            if to > from {
+                let mut span: [&mut [f32]; MAX_CHANNELS] = std::array::from_fn(|_| &mut [][..]);
+                for (c, o) in out.iter_mut().enumerate() {
+                    span[c] = &mut o[from..to];
+                }
+                let span = &mut span[..n_ch];
+                let st = &self.stage;
+                squeezed = squeezed.max(self.compressor.process(span, &st.compressor));
+                let ceiling = (st.limiter >= 0.5).then(|| 10f32.powf(st.limiter_ceiling_db.min(0.0) as f32 / 20.0));
+                let ahead = self.limiter.lookahead_samples(st.limiter_lookahead_ms);
+                lowest = lowest.min(self.limiter.process_channels(span, ceiling, ahead));
+                from = to;
+            }
+            if k >= self.ev_new.len() && from >= len {
+                break;
+            }
+        }
         if squeezed > 0.0 {
             self.shared.compressing.fetch_max((100.0 * squeezed.min(1000.0)) as u32, Ordering::Relaxed);
         }
-        if live.limiter >= 0.5 {
-            let ceiling = 10f32.powf(live.limiter_ceiling_db.min(0.0) as f32 / 20.0);
-            let ahead = self.limiter.lookahead_samples(live.limiter_lookahead_ms);
-            let lowest = self.limiter.process_channels(out, ceiling, ahead);
-            if lowest < 1.0 {
-                self.shared.limiting.fetch_max((-2000.0 * lowest.log10()) as u32, Ordering::Relaxed);
-            }
-        } else {
-            self.limiter.reset();
+        if lowest < 1.0 {
+            self.shared.limiting.fetch_max((-2000.0 * lowest.log10()) as u32, Ordering::Relaxed);
         }
         let (mut over, mut peak) = (0u32, 0.0f32);
         for x in out.iter().flat_map(|o| o.iter()) {
@@ -510,4 +564,10 @@ impl EngineSlot {
             }
         }
     }
+}
+
+/// The live parameters of the slot's output stage (compressor, limiter).
+fn is_stage_param(id: piano_core::LiveParam) -> bool {
+    let p = id.path();
+    p.starts_with("limiter") || p.starts_with("compressor.")
 }

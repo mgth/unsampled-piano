@@ -187,7 +187,7 @@ struct OutputStage {
 impl OutputStage {
     fn new(sr: f64, model: piano_core::params::PianoModel) -> Self {
         Self {
-            compressor: piano_core::dynamics::CompressorStage::new(sr),
+            compressor: piano_core::dynamics::CompressorStage::new(sr, &model.compressor),
             limiter: piano_core::limiter::Limiter::new(sr),
             loudness: piano_core::loudness::Loudness::new(sr),
             model,
@@ -199,12 +199,10 @@ impl OutputStage {
     fn process(&mut self, out: &mut [&mut [f32]]) {
         let m = &self.model;
         self.compressed_db = self.compressed_db.max(self.compressor.process(out, &m.compressor));
-        if m.limiter >= 0.5 {
-            let ceiling = 10f32.powf(m.limiter_ceiling_db.min(0.0) as f32 / 20.0);
-            let ahead = self.limiter.lookahead_samples(m.limiter_lookahead_ms);
-            let lowest = self.limiter.process_channels(out, ceiling, ahead);
-            self.limited_db = self.limited_db.max(-20.0 * (lowest as f64).log10() + 0.0);
-        }
+        let ceiling = (m.limiter >= 0.5).then(|| 10f32.powf(m.limiter_ceiling_db.min(0.0) as f32 / 20.0));
+        let ahead = self.limiter.lookahead_samples(m.limiter_lookahead_ms);
+        let lowest = self.limiter.process_channels(out, ceiling, ahead);
+        self.limited_db = self.limited_db.max(-20.0 * (lowest as f64).log10() + 0.0);
         let chans: Vec<&[f32]> = out.iter().map(|o| &o[..]).collect();
         self.loudness.process(&chans);
     }
@@ -238,8 +236,11 @@ fn render(tl: &Timeline, sr: u32, block: usize, tail: f64, model: piano_core::pa
         }
         let mut out: Vec<&mut [f32]> = chans.iter_mut().map(|c| &mut c[start..start + block]).collect();
         engine.process_channels(&events, &mut out);
+        // Only the frames the file keeps (the last block runs past them).
         if let Some(s) = stage.as_mut() {
-            s.process(&mut out);
+            let keep = (total - start).min(block);
+            let mut kept: Vec<&mut [f32]> = out.iter_mut().map(|c| &mut c[..keep]).collect();
+            s.process(&mut kept);
         }
         peak_voices = peak_voices.max(engine.active_voices());
     }

@@ -1776,6 +1776,18 @@ impl VelocityLaw {
     }
 }
 
+/// `limiter_lookahead_ms` as saved: a value that is not finite is an error
+/// naming it (as the equaliser's and the compressor's are).
+#[cfg(feature = "serde")]
+fn finite_lookahead<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let v = <f64 as serde::Deserialize>::deserialize(d)?;
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(serde::de::Error::custom(format!("limiter_lookahead_ms is not a finite number ({v})")))
+    }
+}
+
 /// The whole instrument description: laws evaluated per key.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
@@ -1846,7 +1858,8 @@ pub struct PianoModel {
     pub limiter_ceiling_db: f64,
     /// Look-ahead (ms) of the limiter: the output is delayed by this much
     /// and the gain falls along a ramp before a peak instead of in one step
-    /// (0: no delay, the default).
+    /// (0: no delay, the default). Must be finite.
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "finite_lookahead"))]
     pub limiter_lookahead_ms: f64,
     /// The recording chain's compressor (crate::dynamics), before the
     /// limiter: a mastering stage, not a part of the piano, off by default

@@ -9,12 +9,23 @@
 //!
 //! With a look-ahead of L samples the output is delayed by L samples and
 //! the gain starts falling L samples before the peak that needs it: the
-//! smallest gain any of the next L + 1 samples needs (a sliding minimum),
-//! averaged over L + 1 samples (a box filter), so the gain goes down along a
-//! ramp and reaches the peak's own need at the peak (each value averaged
-//! comes from a window that holds the peak). It comes back with the same
-//! 100 ms time constant. The delayed sample's own need is applied on top,
-//! so the ceiling holds whatever rounding does.
+//! largest level among the next L + 1 samples (a sliding maximum) gives the
+//! gain they need, averaged over L + 1 samples (a box filter), so the gain
+//! goes down along a ramp and reaches the peak's own need at the peak (each
+//! value averaged comes from a window that holds the peak). It comes back
+//! with the same 100 ms time constant. Without look-ahead the same
+//! computation over one sample is the plain limiter above.
+//!
+//! On top, every sample that leaves is held to what it needs under the
+//! ceiling in force now, so the ceiling holds whatever rounding does and
+//! when the ceiling is lowered with samples already in the delay line.
+//!
+//! The delay lines and the levels' history run all the time, the limiter
+//! off included. A change of the look-ahead (or the limiter switched on or
+//! off, which is a look-ahead of 0 and no ceiling) rebuilds the window from
+//! that history and moves from the old delay to the new one with a 5 ms
+//! crossfade: no gap, no click, whatever the automation does. A channel
+//! that comes back (one output per microphone again) starts from silence.
 
 use crate::mics::MAX_MICS;
 
@@ -22,48 +33,82 @@ use crate::mics::MAX_MICS;
 const RELEASE_S: f64 = 0.1;
 /// The longest look-ahead (s).
 pub const MAX_LOOKAHEAD_S: f64 = 0.005;
+/// Crossfade (s) from one delay to another.
+const CROSSFADE_S: f64 = 0.005;
 
 pub struct Limiter {
+    /// The gain as smoothed (falls along the box filter, released).
     gain: f32,
     release: f32,
     sample_rate: f64,
-    /// Look-ahead state, for `ahead` samples (0: none).
+    /// Longest look-ahead + 1, and the history's length (twice that: a
+    /// window is rebuilt from the last 2·L samples).
+    cap: usize,
+    hist: usize,
+    /// The look-ahead and the ceiling the window is built for (infinite:
+    /// off).
     ahead: usize,
-    /// Each channel's delay line, and each sample's own need, over
-    /// `ahead + 1` samples (rings at `pos`).
+    ceiling: f32,
+    /// Crossfade from the delay `from` (samples left of `fade`).
+    from: usize,
+    fade_left: usize,
+    fade: usize,
+    /// Each channel's delay line and the channels' linked level per sample
+    /// (rings of `hist` at `pos`, sample count `t`), and how many channels
+    /// the last block had.
     delay: Box<[Vec<f32>; MAX_MICS]>,
-    need: Vec<f32>,
-    /// The sliding minimum's candidates (positions, values; a ring from
-    /// `head`, `count` long) and the box filter's values and sum.
-    min_pos: Vec<u64>,
-    min_val: Vec<f32>,
+    peaks: Vec<f32>,
+    pos: usize,
+    t: u64,
+    channels: usize,
+    /// The sliding maximum's candidates (times, levels; a ring of `hist`
+    /// from `head`, `count` long) and the box filter's needs and sum.
+    max_t: Vec<u64>,
+    max_v: Vec<f32>,
     head: usize,
     count: usize,
     boxed: Vec<f32>,
     box_sum: f64,
-    pos: usize,
-    t: u64,
+}
+
+/// The gain a level `peak` needs under `ceiling`.
+fn need(peak: f32, ceiling: f32) -> f32 {
+    if peak > ceiling { ceiling / peak } else { 1.0 }
 }
 
 impl Limiter {
     pub fn new(sample_rate: f64) -> Self {
         let cap = (MAX_LOOKAHEAD_S * sample_rate).ceil() as usize + 1;
+        let hist = 2 * cap;
         Self {
             gain: 1.0,
             release: (1.0 - (-1.0 / (RELEASE_S * sample_rate)).exp()) as f32,
             sample_rate,
+            cap,
+            hist,
             ahead: 0,
-            delay: Box::new(std::array::from_fn(|_| vec![0.0; cap])),
-            need: vec![1.0; cap],
-            min_pos: vec![0; cap],
-            min_val: vec![1.0; cap],
+            ceiling: f32::INFINITY,
+            from: 0,
+            fade_left: 0,
+            fade: ((CROSSFADE_S * sample_rate).round() as usize).max(1),
+            delay: Box::new(std::array::from_fn(|_| vec![0.0; hist])),
+            peaks: vec![0.0; hist],
+            pos: 0,
+            t: 0,
+            channels: 0,
+            max_t: vec![0; hist],
+            max_v: vec![0.0; hist],
             head: 0,
             count: 0,
             boxed: vec![1.0; cap],
-            box_sum: 0.0,
-            pos: 0,
-            t: 0,
+            box_sum: 1.0,
         }
+    }
+
+    /// The output's delay (samples) as it stands: the look-ahead when on,
+    /// 0 when off.
+    pub fn latency(&self) -> usize {
+        self.ahead
     }
 
     /// Look-ahead (samples) for `ms`, within 0 and [`MAX_LOOKAHEAD_S`]; the
@@ -72,116 +117,133 @@ impl Limiter {
         if !ms.is_finite() || ms <= 0.0 {
             return 0;
         }
-        ((ms / 1000.0 * self.sample_rate).round() as usize).min(self.need.len() - 1)
+        ((ms / 1000.0 * self.sample_rate).round() as usize).min(self.cap - 1)
     }
 
-    /// Limits a stereo block in place to `ceiling` (linear), both channels
-    /// alike (the image stays); returns the lowest gain applied.
+    /// Limits a stereo block in place to `ceiling` (linear), without
+    /// look-ahead; returns the lowest gain applied.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32], ceiling: f32) -> f32 {
-        let mut lowest = 1.0f32;
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            let peak = l.abs().max(r.abs());
-            let want = if peak > ceiling { ceiling / peak } else { 1.0 };
-            self.gain = if want < self.gain { want } else { self.gain + (want - self.gain) * self.release };
-            *l *= self.gain;
-            *r *= self.gain;
-            lowest = lowest.min(self.gain);
-        }
-        lowest
+        self.process_channels(&mut [left, right], Some(ceiling), 0)
     }
 
-    /// [`Self::process`] on any number of channels (up to
-    /// [`MAX_MICS`]) of the same length, all alike, with a look-ahead of
-    /// `ahead` samples ([`Self::lookahead_samples`]): the output is delayed
-    /// by that much. A change of `ahead` starts the delay line again from
-    /// silence (a short gap).
-    pub fn process_channels(&mut self, out: &mut [&mut [f32]], ceiling: f32, ahead: usize) -> f32 {
-        let ahead = ahead.min(self.need.len() - 1);
-        if ahead != self.ahead {
-            self.ahead = ahead;
-            self.clear_ahead();
-        }
-        if ahead > 0 {
-            return self.process_ahead(out, ceiling);
-        }
-        let mut lowest = 1.0f32;
-        let len = out.first().map_or(0, |o| o.len());
-        for t in 0..len {
-            let peak = out.iter().fold(0.0f32, |m, o| m.max(o[t].abs()));
-            let want = if peak > ceiling { ceiling / peak } else { 1.0 };
-            self.gain = if want < self.gain { want } else { self.gain + (want - self.gain) * self.release };
-            for o in out.iter_mut() {
-                o[t] *= self.gain;
+    /// Limits any number of channels (up to [`MAX_MICS`]) of the same
+    /// length in place, all alike, to `ceiling` (linear; None: off, the
+    /// samples pass as they are once a change has faded), with a look-ahead
+    /// of `ahead` samples ([`Self::lookahead_samples`]; ignored when off):
+    /// the output is delayed by that much. Returns the lowest gain applied.
+    pub fn process_channels(&mut self, out: &mut [&mut [f32]], ceiling: Option<f32>, ahead: usize) -> f32 {
+        let n = out.len().min(MAX_MICS);
+        if n > self.channels {
+            for line in &mut self.delay[self.channels..n] {
+                line.fill(0.0);
             }
-            lowest = lowest.min(self.gain);
         }
-        lowest
-    }
-
-    fn process_ahead(&mut self, out: &mut [&mut [f32]], ceiling: f32) -> f32 {
-        let w = self.ahead + 1;
-        let cap = self.need.len();
+        self.channels = n;
+        let (ceiling, ahead) = match ceiling {
+            Some(c) if c.is_finite() && c > 0.0 => (c, ahead.min(self.cap - 1)),
+            _ => (f32::INFINITY, 0),
+        };
+        if ahead != self.ahead || ceiling != self.ceiling {
+            if ahead != self.ahead {
+                // Nothing played yet: the new delay at once.
+                if self.t > 0 && !(self.fade_left > 0 && self.fade_left * 2 > self.fade) {
+                    self.from = self.ahead;
+                }
+                self.fade_left = if self.t > 0 { self.fade } else { 0 };
+            }
+            self.ahead = ahead;
+            self.ceiling = ceiling;
+            self.rebuild();
+        }
         let len = out.first().map_or(0, |o| o.len());
         let mut lowest = 1.0f32;
         for i in 0..len {
-            let peak = out.iter().fold(0.0f32, |m, o| m.max(o[i].abs()));
-            let need = if peak > ceiling { ceiling / peak } else { 1.0 };
-            // Sliding minimum of the needs over the last w samples.
-            while self.count > 0 && self.min_val[(self.head + self.count - 1) % cap] >= need {
-                self.count -= 1;
+            let peak = out[..n].iter().fold(0.0f32, |m, o| m.max(o[i].abs()));
+            for (c, o) in out[..n].iter().enumerate() {
+                self.delay[c][self.pos] = o[i];
             }
-            let back = (self.head + self.count) % cap;
-            self.min_pos[back] = self.t;
-            self.min_val[back] = need;
-            self.count += 1;
-            if self.min_pos[self.head] + (w as u64) <= self.t {
-                self.head = (self.head + 1) % cap;
-                self.count -= 1;
-            }
-            let m = self.min_val[self.head];
-            // Box filter over the last w minima.
-            let slot = (self.t % w as u64) as usize;
-            self.box_sum += m as f64 - self.boxed[slot] as f64;
-            self.boxed[slot] = m;
-            let b = ((self.box_sum / w as f64) as f32).min(1.0);
-            self.gain = if b < self.gain { b } else { self.gain + (b - self.gain) * self.release };
-            // The sample `ahead` back leaves now, with its own need on top.
-            let d = (self.pos + cap - self.ahead) % cap;
-            let g = self.gain.min(self.need[d]);
-            self.need[self.pos] = need;
-            for (c, o) in out.iter_mut().enumerate() {
-                let line = &mut self.delay[c];
-                line[self.pos] = o[i];
-                o[i] = line[d] * g;
+            self.peaks[self.pos] = peak;
+            let b = self.push(self.t, peak);
+            // Falls at once; comes back with the release, snapping to the
+            // target once within 1e-6.
+            self.gain = if b - self.gain < 1e-6 {
+                b
+            } else {
+                self.gain + (b - self.gain) * self.release
+            };
+            let at = (self.pos + self.hist - self.ahead) % self.hist;
+            let mut g = self.gain.min(need(self.peaks[at], ceiling));
+            if self.fade_left > 0 {
+                let was = (self.pos + self.hist - self.from) % self.hist;
+                g = g.min(need(self.peaks[was], ceiling));
+                let a = 1.0 - self.fade_left as f32 / self.fade as f32;
+                for (c, o) in out[..n].iter_mut().enumerate() {
+                    let line = &self.delay[c];
+                    o[i] = g * ((1.0 - a) * line[was] + a * line[at]);
+                }
+                self.fade_left -= 1;
+            } else if self.ahead > 0 || g < 1.0 {
+                for (c, o) in out[..n].iter_mut().enumerate() {
+                    o[i] = g * self.delay[c][at];
+                }
             }
             lowest = lowest.min(g);
-            self.pos = (self.pos + 1) % cap;
+            self.pos = (self.pos + 1) % self.hist;
             self.t += 1;
         }
         lowest
     }
 
-    /// The look-ahead's state back to silence at unity gain.
-    fn clear_ahead(&mut self) {
+    /// One level into the sliding maximum (over `ahead + 1` samples) and its
+    /// need into the box filter; returns the box filter's output.
+    fn push(&mut self, t: u64, peak: f32) -> f32 {
+        let w = self.ahead + 1;
+        // The oldest candidate leaves first, then the smaller ones behind.
+        if self.count > 0 && self.max_t[self.head] + (w as u64) <= t {
+            self.head = (self.head + 1) % self.hist;
+            self.count -= 1;
+        }
+        while self.count > 0 && self.max_v[(self.head + self.count - 1) % self.hist] <= peak {
+            self.count -= 1;
+        }
+        let back = (self.head + self.count) % self.hist;
+        self.max_t[back] = t;
+        self.max_v[back] = peak;
+        self.count += 1;
+        let m = need(self.max_v[self.head], self.ceiling);
+        let slot = (t % w as u64) as usize;
+        self.box_sum += m as f64 - self.boxed[slot] as f64;
+        self.boxed[slot] = m;
+        ((self.box_sum / w as f64) as f32).min(1.0)
+    }
+
+    /// The window for the look-ahead and ceiling in force, from the levels'
+    /// history: the last 2·L samples go through it again.
+    fn rebuild(&mut self) {
+        let w = self.ahead + 1;
+        self.head = 0;
+        self.count = 0;
+        self.boxed[..w].fill(1.0);
+        self.box_sum = w as f64;
+        let back = (2 * self.ahead) as u64;
+        for k in self.t.saturating_sub(back)..self.t {
+            let at = (self.pos + self.hist - (self.t - k) as usize) % self.hist;
+            let peak = self.peaks[at];
+            self.push(k, peak);
+        }
+    }
+
+    /// Back to silence at unity gain, every channel.
+    pub fn reset(&mut self) {
         for line in self.delay.iter_mut() {
             line.fill(0.0);
         }
-        self.need.fill(1.0);
-        self.boxed.fill(1.0);
-        self.box_sum = (self.ahead + 1) as f64;
-        self.head = 0;
-        self.count = 0;
+        self.peaks.fill(0.0);
+        self.gain = 1.0;
+        self.fade_left = 0;
         self.pos = 0;
         self.t = 0;
-        self.gain = 1.0;
-    }
-
-    /// Off: the next block starts at unity gain.
-    pub fn reset(&mut self) {
-        self.gain = 1.0;
-        if self.ahead > 0 {
-            self.clear_ahead();
-        }
+        self.rebuild();
     }
 }
 
@@ -231,7 +293,7 @@ mod tests {
         let input: Vec<f32> = (0..n).map(|i| tone(i, if (4800..9600).contains(&i) { 4.0 } else { 0.3 })).collect();
         let (mut l, mut r) = (input.clone(), input.clone());
         for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
-            lim.process_channels(&mut [a, b], ceiling, ahead);
+            lim.process_channels(&mut [a, b], Some(ceiling), ahead);
         }
         assert!(l.iter().chain(&r).all(|x| x.abs() <= ceiling * (1.0 + 1e-6)));
         // Before the burst, delayed and untouched.
@@ -246,7 +308,112 @@ mod tests {
         let b = a.clone();
         let mut c = a.clone();
         let mut fresh = Limiter::new(sr);
-        fresh.process_channels(&mut [&mut a, &mut c], ceiling, 0);
+        fresh.process_channels(&mut [&mut a, &mut c], Some(ceiling), 0);
         assert_eq!(a, b);
+    }
+
+    fn tone(sr: f64, freq: f64, n: usize, amp: impl Fn(usize) -> f32) -> Vec<f32> {
+        (0..n).map(|i| amp(i) * (std::f64::consts::TAU * freq * i as f64 / sr).sin() as f32).collect()
+    }
+
+    /// Lowering the ceiling with samples already in the delay line: none
+    /// leaves above the new ceiling (review of #110, remark 1).
+    #[test]
+    fn a_lowered_ceiling_holds_for_the_delayed_samples() {
+        let mut lim = Limiter::new(48_000.0);
+        let mut x = vec![0.8f32; 512];
+        let mut y = x.clone();
+        lim.process_channels(&mut [&mut x, &mut y], Some(1.0), 96);
+        let mut x = vec![0.8f32; 512];
+        let mut y = x.clone();
+        lim.process_channels(&mut [&mut x, &mut y], Some(0.5), 96);
+        assert!(x.iter().chain(&y).all(|v| v.abs() <= 0.5 * (1.0 + 1e-6)), "{}", x[0]);
+    }
+
+    /// The look-ahead swept every callback, longer than the callback: the
+    /// sound goes on (no run of zeros), each change crossfades (remark 4);
+    /// switching it off comes back to the input exactly.
+    #[test]
+    fn a_swept_look_ahead_never_mutes() {
+        let sr = 48_000.0;
+        let mut lim = Limiter::new(sr);
+        let input = tone(sr, 220.0, 128 * 64 + 4800, |_| 0.5);
+        let mut out = input.clone();
+        let mut zeros = 0usize;
+        let mut worst = 0usize;
+        for (k, (a, b)) in out.clone().chunks_mut(64).zip(out.chunks_mut(64)).enumerate() {
+            let ms = if k < 128 { 2.0 + 2.65 * k as f64 / 127.0 } else { 0.0 };
+            let ahead = lim.lookahead_samples(ms);
+            let mut a = a.to_vec();
+            lim.process_channels(&mut [&mut a, b], Some(0.9), ahead);
+            // The first 96 samples are the delay's start.
+            if k > 1 {
+                for v in b.iter() {
+                    zeros = if v.abs() < 1e-9 { zeros + 1 } else { 0 };
+                    worst = worst.max(zeros);
+                }
+            }
+        }
+        // A 220 Hz sine crosses zero, but never stays there.
+        assert!(worst < 3, "{worst} zeros in a row");
+        let n = out.len();
+        assert_eq!(&out[n - 1000..], &input[n - 1000..]);
+    }
+
+    /// At the longest look-ahead, a falling low waveform over the ceiling:
+    /// the sliding maximum stays exact (remark 9), checked against a
+    /// direct computation of the same gain.
+    #[test]
+    fn the_sliding_window_is_exact_at_the_longest_look_ahead() {
+        let sr = 48_000.0;
+        let mut lim = Limiter::new(sr);
+        let ahead = lim.lookahead_samples(5.0);
+        let w = ahead + 1;
+        let ceiling = 0.5f32;
+        let input = tone(sr, 27.5, 9600, |i| 2.0 * (1.0 - i as f32 / 9600.0));
+        let mut out = input.clone();
+        for c in out.chunks_mut(100) {
+            lim.process_channels(&mut [c], Some(ceiling), ahead);
+        }
+        let peaks: Vec<f32> = input.iter().map(|v| v.abs()).collect();
+        let needs: Vec<f32> = (0..peaks.len())
+            .map(|t| {
+                let m = peaks[t.saturating_sub(w - 1)..=t].iter().fold(0.0f32, |a, &b| a.max(b));
+                need(m, ceiling)
+            })
+            .collect();
+        let rel = (1.0 - (-1.0 / (RELEASE_S * sr)).exp()) as f32;
+        let mut gain = 1.0f32;
+        let mut worst = 0.0f32;
+        for t in 0..peaks.len() {
+            let lo = t + 1 - w.min(t + 1);
+            let b = (needs[lo..=t].iter().map(|&v| v as f64).sum::<f64>() + (w - (t + 1 - lo)) as f64) / w as f64;
+            let b = (b as f32).min(1.0);
+            gain = if b < gain || b - gain < 1e-6 { b } else { gain + (b - gain) * rel };
+            if t >= ahead {
+                let g = gain.min(need(peaks[t - ahead], ceiling));
+                worst = worst.max((out[t] - g * input[t - ahead]).abs());
+            }
+        }
+        assert!(worst < 1e-4, "{worst}");
+        assert!(out.iter().all(|v| v.abs() <= ceiling * (1.0 + 1e-6)));
+    }
+
+    /// One output per microphone, then stereo, then per microphone again:
+    /// the channel that comes back starts from silence (remark 12).
+    #[test]
+    fn a_channel_that_comes_back_starts_from_silence() {
+        let mut lim = Limiter::new(48_000.0);
+        let ahead = lim.lookahead_samples(2.0);
+        let mut b = [vec![0.3f32; 256], vec![0.3f32; 256], vec![0.3f32; 256]];
+        let [x, y, z] = &mut b;
+        lim.process_channels(&mut [x, y, z], Some(0.9), ahead);
+        for _ in 0..200 {
+            let (mut x, mut y) = (vec![0.1f32; 256], vec![0.1f32; 256]);
+            lim.process_channels(&mut [&mut x, &mut y], Some(0.9), ahead);
+        }
+        let (mut x, mut y, mut z) = (vec![0.1f32; 256], vec![0.1f32; 256], vec![0.0f32; 256]);
+        lim.process_channels(&mut [&mut x, &mut y, &mut z], Some(0.9), ahead);
+        assert!(z.iter().all(|&v| v == 0.0));
     }
 }
