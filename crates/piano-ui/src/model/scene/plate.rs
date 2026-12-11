@@ -523,17 +523,22 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
     // bushings, and their strings from the pins to their holes); the rim's
     // middle line (a point on it, its direction, the way in), its width,
     // and how far in from the wall's face its outer side stands.
+    // (The case's treble side met from outside it, whichever side of it
+    // C8's strings stand: an outline drawn in past them leaves the wall
+    // where it is, `wall_in` further out.)
     let c8 = line(108).0;
+    let below = case.iter().map(|p| p.1).fold(f64::MAX, f64::min) - 1.0;
     let wall_at = |x: f64| {
-        let p = (x, c8.1);
-        let r = reach(&case, p, (0.0, -1.0));
-        (r < 1.0).then(|| along(p, (0.0, -1.0), r))
+        let p = (x, below);
+        let r = reach(&case, p, (0.0, 1.0));
+        (r < 2.0 + c8.1 - below).then(|| along(p, (0.0, 1.0), r))
     };
     let rim = match (grand, wall_at(case_front + 0.006), wall_at(c8.0)) {
         (true, Some(e0), Some(e1)) => {
             let l = (e1.0 - e0.0).hypot(e1.1 - e0.1).max(1e-9);
             let u = ((e1.0 - e0.0) / l, (e1.1 - e0.1) / l);
-            let n = if (c8.0 - e0.0) * -u.1 + (c8.1 - e0.1) * u.0 >= 0.0 { (-u.1, u.0) } else { (u.1, -u.0) };
+            // (In: towards the bass, the case's inside.)
+            let n = if u.0 >= 0.0 { (-u.1, u.0) } else { (u.1, -u.0) };
             let f0 = (e0.0 - n.0 * wall_in, e0.1 - n.1 * wall_in);
             let (on, depth) = (|q: (f64, f64)| (q.0 - f0.0) * u.0 + (q.1 - f0.1) * u.1, |q: (f64, f64)| (q.0 - f0.0) * n.0 + (q.1 - f0.1) * n.1);
             let room = pins
@@ -553,11 +558,19 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
     };
     let under = |m: u8| ends[(m - 21) as usize].2 + BAR_OVER;
     let mut bar_xy: Vec<(f64, f64)> = if grand { bar_middle(model, sb, ends, &board) } else { Vec::new() };
-    // (Out to the rim along the treble wall, where there is one.)
-    if let (Some(&(y, x)), Some((m0, u, n, w, _))) = (bar_xy.last(), rim) {
+    // (Out to the rim along the treble wall, where there is one, and no
+    // further: cut back where it would run past it.)
+    if let (true, Some((m0, u, n, w, _))) = (bar_xy.len() >= 2, rim) {
         let far = m0.1 + u.1 * (c8.0 - m0.0) / u.0 - n.1 * w / 2.0;
-        if y > far + 1e-4 {
-            bar_xy.push((far, x));
+        while bar_xy.len() > 2 && bar_xy[bar_xy.len() - 2].0 <= far {
+            bar_xy.pop();
+        }
+        let (p, q) = (bar_xy[bar_xy.len() - 2], bar_xy[bar_xy.len() - 1]);
+        if q.0 < far {
+            let f = (p.0 - far) / (p.0 - q.0).max(1e-9);
+            *bar_xy.last_mut().unwrap() = (far, p.1 + (q.1 - p.1) * f);
+        } else if q.0 > far + 1e-4 {
+            bar_xy.push((far, q.1));
         }
     }
     // Where a line from `p` along `u` meets the bar.

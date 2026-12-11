@@ -3655,12 +3655,23 @@ mod tests {
         // reaches it. On the default grand and the Concert grand, where it
         // has its full width 4 mm off the wall; and on the Concert grand
         // with a rim no thicker than its outer rim, the wall then 7 mm from
-        // C8's nearest bushing, where it gives way.
+        // C8's nearest bushing, where it gives way, and so without a capo
+        // bar (the bar then straight to the wall, cut back to the rim); and
+        // on the Concert grand with its outline's front treble corner drawn
+        // 12 mm in towards the bass, past C8's strings: the wall over the
+        // pin block, which is the case's, still 5 cm from C8's bushings.
         let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
         let concert = piano_host::load_preset(&preset).unwrap();
         let mut thin = concert.clone();
         thin.rim.thickness = OUTER_RIM;
-        for (i, m) in [PianoModel::default(), concert, thin].into_iter().enumerate() {
+        let mut bare = thin.clone();
+        bare.frame.capo_bar = false;
+        let mut drawn_in = concert.clone();
+        let sb = drawn_in.soundboard.as_mut().unwrap();
+        let k = sb.outline.iter().enumerate().min_by(|a, b| (a.1 .0 + a.1 .1).total_cmp(&(b.1 .0 + b.1 .1))).unwrap().0;
+        sb.outline[k].1 += 0.012 / sb.b;
+        for (i, m) in [PianoModel::default(), concert, thin, bare, drawn_in].into_iter().enumerate() {
+            let narrow = i == 2 || i == 3;
             let s = build(&m, None, &Options { lid: false, case: false, mics: false, ..options() });
             let sb = m.soundboard.clone().unwrap().resolved();
             let hx = hammer_x(&m, &sb);
@@ -3691,12 +3702,15 @@ mod tests {
             assert!((0.9..=4.1).contains(&gap), "piano {i}: the rim {gap:.2} mm off the wall");
             assert!(clear >= 0.95, "piano {i}: the rim {clear:.2} mm from the pins' bushings and strings");
             assert!((2.9..=6.1).contains(&width), "piano {i}: the rim {width:.2} mm wide");
-            assert!(i == 2 || (gap > 3.9 && width > 5.9), "piano {i}: the rim {width:.2} mm wide, {gap:.2} mm off the wall, with room for it");
+            assert!(narrow || (gap > 3.9 && width > 5.9), "piano {i}: the rim {width:.2} mm wide, {gap:.2} mm off the wall, with room for it");
             assert!((front - case_front).abs() < 0.0005, "piano {i}: the rim ends {:.2} mm from the plate's front edge", (front - case_front) * 1e3);
-            // The bar out to it: iron at the bar's height over the rim's
-            // outer side.
-            let bar_end = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.03 && p.0 > last_row).map(|p| p.1).fold(f64::MAX, f64::min);
-            assert!(bar_end < out + 0.0005, "piano {i}: the bar ends {:.2} mm short of the rim's outer side", (bar_end - out) * 1e3);
+            // The bar out to it and no further: its treble end, at its back
+            // (behind where the rim meets it), level with the rim's outer
+            // side.
+            let bar: Vec<_> = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.03 && p.0 > last_row && p.1 < out + 0.1).collect();
+            let back = bar.iter().map(|p| p.0).fold(f64::MIN, f64::max);
+            let bar_end = bar.iter().filter(|p| p.0 > back - 0.004).map(|p| p.1).fold(f64::MAX, f64::min);
+            assert!((bar_end - out).abs() < 0.0005, "piano {i}: the bar ends {:.2} mm from the rim's outer side (inwards +)", (bar_end - out) * 1e3);
         }
     }
 
