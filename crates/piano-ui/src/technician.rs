@@ -64,8 +64,9 @@ impl TechView {
         ui.label(
             RichText::new(
                 "What a technician sets key by key so that the instrument is even. Each value is a deviation from the law of \
-                 the whole keyboard: 0 % is the law, +10 % ten per cent more. Pick a key on a strip, or play it on the \
-                 keyboard, set its value and listen.",
+                 the whole keyboard, 0 being the law on every table: the strike point in millimetres (+1 mm one millimetre \
+                 further from the agraffe), the other three in per cent (+10 % ten per cent more). Pick a key on a strip, or \
+                 play it on the keyboard, set its value and listen.",
             )
             .weak(),
         );
@@ -144,17 +145,17 @@ impl TechView {
                 ui.label(RichText::new(note_name(note)).monospace());
                 let path = t.key_path(note);
                 let v = table.at(note);
-                let mut pc = 100.0 * v;
+                let mut shown = t.shown(v);
                 // The room left by the note, the value, the two resets.
                 ui.spacing_mut().slider_width = (width - 270.0).clamp(80.0, 240.0);
                 let r = ui.add(
-                    egui::Slider::new(&mut pc, 100.0 * t.min..=100.0 * t.max)
+                    egui::Slider::new(&mut shown, t.shown(t.min)..=t.shown(t.max))
                         .clamping(egui::SliderClamping::Edits)
-                        .suffix(" %")
+                        .suffix(format!(" {}", t.unit))
                         .custom_formatter(|v, _| if v.abs() < 0.05 { "0".into() } else { format!("{v:+.1}") }),
                 );
                 let r = r.on_hover_text(format!("{} on {}, beside the law", capitalised(t.acts_on), note_name(note)));
-                widgets::edit(&r, &path, Value::Float(pc / 100.0), control);
+                widgets::edit(&r, &path, Value::Float(t.stored(shown)), control);
                 let reset = widgets::reset_button(ui, v != 0.0).on_hover_text(format!("{} back to the law", note_name(note)));
                 if reset.clicked() {
                     widgets::set_once(&path, Value::Float(0.0), control);
@@ -202,10 +203,10 @@ pub fn about(ui: &mut Ui, i: usize, model: &PianoModel, key: Option<u8>) {
     let table = t.table(model);
     let set = table.0.iter().filter(|&&v| v != 0.0).count();
     let now = match key {
-        Some(n) => format!("{}: {}, ", note_name(n), percent(table.at(n))),
+        Some(n) => format!("{}: {}, ", note_name(n), t.format(table.at(n))),
         None => String::new(),
     };
-    ui.label(RichText::new(format!("{now}{set} of 88 keys set (range {} to {})", percent(t.min), percent(t.max))).weak());
+    ui.label(RichText::new(format!("{now}{set} of 88 keys set (range {} to {})", t.format(t.min), t.format(t.max))).weak());
     ui.add_space(8.0);
     let Some(h) = piano_params::help(&t.path()) else { return };
     ui.label(h.what);
@@ -260,9 +261,9 @@ fn strip(ui: &mut Ui, t: &piano_params::KeyTable, model: &PianoModel, note: u8, 
     }
     painter.line_segment([Pos2::new(bars.left(), zero), Pos2::new(bars.right(), zero)], Stroke::new(1.0, weak));
     let font = egui::FontId::proportional(9.0);
-    painter.text(Pos2::new(rect.left() + 3.0, bars.top()), egui::Align2::LEFT_TOP, percent(t.max), font.clone(), weak);
+    painter.text(Pos2::new(rect.left() + 3.0, bars.top()), egui::Align2::LEFT_TOP, t.format(t.max), font.clone(), weak);
     painter.text(Pos2::new(rect.left() + 3.0, zero), egui::Align2::LEFT_CENTER, "0", font.clone(), weak);
-    painter.text(Pos2::new(rect.left() + 3.0, bars.bottom()), egui::Align2::LEFT_BOTTOM, percent(t.min), font, weak);
+    painter.text(Pos2::new(rect.left() + 3.0, bars.bottom()), egui::Align2::LEFT_BOTTOM, t.format(t.min), font, weak);
     // The key edited.
     let sel = Rect::from_min_max(Pos2::new(x_of(note), bars.top()), Pos2::new(x_of(note) + w, bars.bottom()));
     painter.rect_stroke(sel.expand(1.0), 1.0, Stroke::new(1.5, accent), egui::StrokeKind::Outside);
@@ -270,15 +271,10 @@ fn strip(ui: &mut Ui, t: &piano_params::KeyTable, model: &PianoModel, note: u8, 
     let at = |p: Pos2| (((p.x - bars.left()) / w).floor() as i32).clamp(0, (keys - 1.0) as i32) as u8 + LOWEST;
     if let Some(p) = resp.hover_pos() {
         let n = at(p);
-        resp.clone().on_hover_text_at_pointer(format!("{}: {} (click to edit it)", note_name(n), percent(table.at(n))));
+        resp.clone().on_hover_text_at_pointer(format!("{}: {} (click to edit it)", note_name(n), t.format(table.at(n))));
     }
     let pointed = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged());
     pointed.map(at)
-}
-
-fn percent(v: f64) -> String {
-    let pc = 100.0 * v;
-    if pc.abs() < 0.05 { "0 %".into() } else { format!("{pc:+.1} %") }
 }
 
 fn capitalised(s: &str) -> String {

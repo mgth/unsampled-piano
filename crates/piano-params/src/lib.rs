@@ -146,20 +146,40 @@ impl Default for Registry {
 }
 
 /// One of the technician's per-key tables ([`piano_core::params::Technician`]):
-/// a deviation from the keyboard's law, 0 the law, +0.1 ten per cent more.
+/// a deviation from the keyboard's law, 0 the law; relative (+0.1 ten per
+/// cent more) or in millimetres, as `unit` says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KeyTable {
     /// Its field ("voicing"), the path of its help (`technician.voicing`).
     pub name: &'static str,
     pub label: &'static str,
-    /// What the deviation multiplies.
+    /// What the deviation moves.
     pub acts_on: &'static str,
+    /// "%" for a relative deviation (stored 0.1, shown +10 %), "mm" for a
+    /// distance (stored and shown in millimetres).
+    pub unit: &'static str,
     /// A technician's plausible range (the interface's slider).
     pub min: f64,
     pub max: f64,
 }
 
 impl KeyTable {
+    /// A stored value in the unit shown (×100 for "%").
+    pub fn shown(&self, v: f64) -> f64 {
+        if self.unit == "%" { 100.0 * v } else { v }
+    }
+
+    /// A shown value back to what is stored.
+    pub fn stored(&self, shown: f64) -> f64 {
+        if self.unit == "%" { shown / 100.0 } else { shown }
+    }
+
+    /// A value as the interface writes it: "+5.0 %", "−1.0 mm", "0 %".
+    pub fn format(&self, v: f64) -> String {
+        let x = self.shown(v);
+        if x.abs() < 0.05 { format!("0 {}", self.unit) } else { format!("{x:+.1} {}", self.unit) }
+    }
+
     /// "technician.voicing".
     pub fn path(&self) -> String {
         format!("technician.{}", self.name)
@@ -199,10 +219,10 @@ impl KeyTable {
 /// The technician's tables, in the order a technician works: the action's
 /// regulation, the strike point, the voicing, the unisons.
 pub const KEY_TABLES: &[KeyTable] = &[
-    KeyTable { name: "blow", label: "Regulation (hammer speed)", acts_on: "the hammer's speed for the same blow", min: -0.05, max: 0.05 },
-    KeyTable { name: "strike", label: "Strike point", acts_on: "the strike point's share of the length", min: -0.15, max: 0.15 },
-    KeyTable { name: "voicing", label: "Voicing (felt hardness)", acts_on: "the felt's hardness", min: -0.5, max: 1.0 },
-    KeyTable { name: "unison", label: "Unison width", acts_on: "the detuning of the key's strings", min: -1.0, max: 2.0 },
+    KeyTable { name: "blow", label: "Regulation (hammer speed)", acts_on: "the hammer's speed for the same blow", unit: "%", min: -0.05, max: 0.05 },
+    KeyTable { name: "strike", label: "Strike point", acts_on: "the hammer's place along the string", unit: "mm", min: -2.0, max: 2.0 },
+    KeyTable { name: "voicing", label: "Voicing (felt hardness)", acts_on: "the felt's hardness", unit: "%", min: -0.5, max: 1.0 },
+    KeyTable { name: "unison", label: "Unison width", acts_on: "the detuning of the key's strings", unit: "%", min: -1.0, max: 2.0 },
 ];
 
 /// "technician.voicing[60]" → (its table, MIDI note 60), on the keyboard.

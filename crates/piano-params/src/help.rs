@@ -57,6 +57,138 @@ const HELP: &[(&str, &str, &str)] = &[
         "Applied to both channels after the room, smoothed with a 20 ms time constant so that \
          automation does not click. Presets use it to level close and distant microphone set-ups.",
     ),
+    // The recording chain's equaliser (piano_core::eq, docs/eq.md).
+    (
+        "eq.enabled",
+        "The equaliser of the recording chain, the desk after the microphones: a low shelf, four \
+         bells and a high shelf. It is not a part of the piano and stands for nothing in the \
+         instrument; its settings are a matter of taste, or fitted to a recording, never measured on \
+         a piano. It must not be used to hide a fault of the instrument's model: a tone that is \
+         wrong is fixed where it comes from. On, and flat (every gain 0 dB), by default.",
+        "Six bands in series with the RBJ Audio EQ Cookbook's responses, computed as trapezoidal \
+         state-variable filters (Zavalishin/Simper, f64), one set per output channel, after \
+         everything else the engine does (output gain, noises, body, room), before the limiter. \
+         A change applies from its event's frame and ramps over 20 ms, so automation does not \
+         click; in this structure the filters' state cannot grow in silence however fast the \
+         settings move, so automation cannot make them unstable. A band at exactly 0 dB is not \
+         computed once its ramp to flat has run out, nor is the equaliser when this is under 0.5: \
+         flat, the output is bit for bit what it is without it. A value that is not finite counts \
+         as 0 dB.",
+    ),
+    (
+        "eq.low.freq",
+        "Frequency of the equaliser's low shelf (recording chain, not a part of the piano). Raises or lowers everything below this corner, like the bass knob of a desk.",
+        "Cookbook low shelf; its frequency is the shelf's midpoint (half the gain). Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.low.gain_db",
+        "Gain of the equaliser's low shelf: what the desk after the microphones adds or takes off \
+         on the shelf. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB on the shelf. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.low.q",
+        "Slope of the equaliser's low shelf at its corner: higher, steeper, with a bump beyond 0.707.",
+        "Cookbook shelf Q (0.707: the steepest without overshoot, the default). A setting of \
+         the recording chain, not a measured value.",
+    ),
+    (
+        "eq.b1.freq",
+        "Frequency of the equaliser's first bell (recording chain, not a part of the piano). A bell around this frequency (250 Hz by default).",
+        "Cookbook peaking filter centred here. Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.b1.gain_db",
+        "Gain of the equaliser's first bell: what the desk after the microphones adds or takes off \
+         at the centre. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB at the centre frequency. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.b1.q",
+        "Width of the equaliser's first bell: higher, narrower.",
+        "Cookbook Q: 1 (the default) spans about 1.4 octaves between the half-gain points. A setting of \
+         the recording chain, not a measured value.",
+    ),
+    (
+        "eq.b2.freq",
+        "Frequency of the equaliser's second bell (recording chain, not a part of the piano). A bell around this frequency (800 Hz by default).",
+        "Cookbook peaking filter centred here. Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.b2.gain_db",
+        "Gain of the equaliser's second bell: what the desk after the microphones adds or takes off \
+         at the centre. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB at the centre frequency. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.b2.q",
+        "Width of the equaliser's second bell: higher, narrower.",
+        "Cookbook Q: 1 (the default) spans about 1.4 octaves between the half-gain points. A setting of \
+         the recording chain, not a measured value.",
+    ),
+    (
+        "eq.b3.freq",
+        "Frequency of the equaliser's third bell (recording chain, not a part of the piano). A bell around this frequency (2.5 kHz by default).",
+        "Cookbook peaking filter centred here. Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.b3.gain_db",
+        "Gain of the equaliser's third bell: what the desk after the microphones adds or takes off \
+         at the centre. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB at the centre frequency. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.b3.q",
+        "Width of the equaliser's third bell: higher, narrower.",
+        "Cookbook Q: 1 (the default) spans about 1.4 octaves between the half-gain points. A setting of \
+         the recording chain, not a measured value.",
+    ),
+    (
+        "eq.b4.freq",
+        "Frequency of the equaliser's fourth bell (recording chain, not a part of the piano). A bell around this frequency (6 kHz by default).",
+        "Cookbook peaking filter centred here. Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.b4.gain_db",
+        "Gain of the equaliser's fourth bell: what the desk after the microphones adds or takes off \
+         at the centre. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB at the centre frequency. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.b4.q",
+        "Width of the equaliser's fourth bell: higher, narrower.",
+        "Cookbook Q: 1 (the default) spans about 1.4 octaves between the half-gain points. A setting of \
+         the recording chain, not a measured value.",
+    ),
+    (
+        "eq.high.freq",
+        "Frequency of the equaliser's high shelf (recording chain, not a part of the piano). Raises or lowers everything above this corner, like the treble knob of a desk.",
+        "Cookbook high shelf; its frequency is the shelf's midpoint (half the gain). Hz, kept under 0.45 × the sample rate. A matter of taste or fitted to a recording, \
+         never measured on a piano.",
+    ),
+    (
+        "eq.high.gain_db",
+        "Gain of the equaliser's high shelf: what the desk after the microphones adds or takes off \
+         on the shelf. 0 dB by default; not a part of the piano, and not to hide a fault of its model.",
+        "dB on the shelf. Exactly 0: the band is not computed at all (the output is unchanged, bit \
+         for bit). Coefficients recomputed only when a value changes; a band switched on starts from rest.",
+    ),
+    (
+        "eq.high.q",
+        "Slope of the equaliser's high shelf at its corner: higher, steeper, with a bump beyond 0.707.",
+        "Cookbook shelf Q (0.707: the steepest without overshoot, the default). A setting of \
+         the recording chain, not a measured value.",
+    ),
     (
         "una_corda_softening",
         "How much softer the tone gets with the left (una corda) pedal. The pedal shifts the whole \
@@ -246,7 +378,12 @@ const HELP: &[(&str, &str, &str)] = &[
     (
         "strike_ratio_top",
         "How much nearer the end of the string the hammers strike at the very top of the keyboard.",
-        "Share of the length taken off `strike_ratio` at C8, linearly from C6.",
+        "Share of the length taken off `strike_ratio` at C8, linearly from C6. A real grand's \
+         C8 hammer is set between 1/12 and 1/17 of the speaking length for the fullest tone \
+         (Conklin): `strike_ratio` less 1/12 to `strike_ratio` less 1/17, with 0.1215 from \
+         0.0382 to 0.0626. The hammers' spread and the technician's table move the C8 actually \
+         played from that law, and it too must stay within the range (the parameter search \
+         checks both). Beyond that the felt, some 4 mm wide at the top, comes to the capo bar.",
     ),
     (
         "hammer_mass_slope",
@@ -952,13 +1089,23 @@ const HELP: &[(&str, &str, &str)] = &[
     ),
     (
         "technician.strike",
-        "Where this key's hammer meets its strings beside the law. A technician moves a hammer \
-         along its shank and trims the strike line by a millimetre or two, most of all in the \
-         top octaves, where it decides how much sound the note gives. 0 is the law, +0.02 a \
-         strike point 2 % further from the agraffe.",
-        "The strike point's share of the speaking length × (1 + v), after `strike_ratio` and its \
-         spread. A millimetre is 0.4 % of that share at C4 and 9 % at C8: ±0.05 covers what is \
-         done below C7, ±0.15 the last octave.",
+        "Where this key's hammer meets its strings beside the law, in millimetres: + further \
+         from the agraffe, − nearer. A technician sets the strike line of the whole action by \
+         sliding it in or out while listening to the top notes; key by key, the hammers are \
+         placed on their shanks when they are hung, by ear in the top octaves, to a millimetre \
+         or so. In the middle and the bass a key's place is not voiced, it is how its hammer \
+         was hung. In the treble it decides how full the note sounds. 0 is the law.",
+        "The law's strike point (`strike_ratio` with its top and spread, times the speaking \
+         length) plus v mm, never so near the agraffe that the felt would reach past the end \
+         of any of the key's strings (half the contact width, the unison's own strike offsets \
+         counted). Only the hammer moves: its damper and its strings stay where the hammers \
+         hang. A millimetre is about 1 % of that distance at \
+         C4, 5 % at C6, 12 % at C7 and a third of it at C8. ±2 mm is a technician's range, \
+         an estimate from practice, not a measured spread; a real grand's hammers read \
+         0.5–2 mm about their line in the bass (`strike_ratio_spread`). In the middle it acts \
+         as a comb on the partials near the node (the 8th at 1/8); in the treble it changes the \
+         contact itself, the wave returning from the agraffe while the felt is still on the \
+         string, so a note answers unevenly and differently at each velocity.",
     ),
     (
         "technician.blow",
@@ -1575,7 +1722,7 @@ const HELP: &[(&str, &str, &str)] = &[
         "Decay rate (1/s) of a mode's motion in front of the capo, added to the string's own in proportion \
          to its share there; 3.5 is 30 dB/s, which with the string's own losses gives the 50 to 110 dB/s of a real concert grand's lines at its bridge.",
     ),
-    ("frame.capo_from", "Lowest key under the capo bar.", "MIDI note; D5 (74) on a concert grand, the lowest key of its fourth section of strings."),
+    ("frame.capo_from", "Lowest key under the capo bar.", "MIDI note; D5 (74) on a concert grand, the lowest key of its fourth section of strings. From C4 (60) up: a capo bar covers the treble, from about C5 on real grands; no piano has one over the bass or the tenor."),
     ("frame.a", "Length of the iron frame.", "Plate size (m); it starts at `offset_x` in board coordinates, over the pin block."),
     ("frame.b", "Width of the iron frame.", "Plate size (m)."),
     ("frame.offset_x", "Where the frame starts relative to the soundboard (negative: in front of it, over the tuning pins).", "x of the frame's corner in board coordinates (m)."),

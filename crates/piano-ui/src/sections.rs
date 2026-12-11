@@ -57,6 +57,10 @@ pub const SECTIONS: &[Section] = &[
         }],
         view: View::Sketches(&[Sketch::Action]),
     },
+    // The recording chain's equaliser, after the output gain (not a part of
+    // the piano, docs/eq.md). Its response is not plotted: a curve here is
+    // indexed by key or velocity (u8), not by frequency.
+    Section { title: "Equaliser", prefixes: &["eq."], curves: &[], view: View::None },
     Section {
         title: "Microphones",
         prefixes: &["soundboard.mics[", "soundboard.mics_relative", "soundboard.mic_gain_db", "soundboard.outputs_per_mic", "soundboard.lid_"],
@@ -150,6 +154,8 @@ mod tests {
         assert_eq!(SECTIONS[section_of("some_new_field")].title, "Other");
         assert_eq!(SECTIONS[section_of("strike_ratio")].title, "Hammer");
         assert_eq!(SECTIONS[section_of("macros.tone")].title, "Simple");
+        assert_eq!(SECTIONS[section_of("eq.enabled")].title, "Equaliser");
+        assert_eq!(SECTIONS[section_of("eq.b2.gain_db")].title, "Equaliser");
         for t in piano_params::KEY_TABLES {
             assert_eq!(SECTIONS[section_of(&t.key_path(60))].title, "Technician");
         }

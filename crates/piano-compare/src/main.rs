@@ -12,13 +12,14 @@ mod retouch;
 mod score;
 mod settings;
 mod sources;
+mod strike;
 
 use clap::Parser;
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "unsampled-piano-compare", about = "Compare the model with the recorded real pianos, key by key")]
-#[command(group = clap::ArgGroup::new("headless").args(["score", "retouch"]).multiple(false))]
+#[command(group = clap::ArgGroup::new("headless").args(["score", "retouch", "strike"]).multiple(false))]
 struct Cli {
     /// Instrument preset of the model (default: the Concert grand).
     #[arg(long)]
@@ -56,10 +57,16 @@ struct Cli {
     /// measures to this JSON file.
     #[arg(long, value_name = "FILE", conflicts_with = "no_model")]
     score: Option<PathBuf>,
+    /// Print where C8's hammer strikes on the law alone, as hung and as
+    /// played (shares of its speaking length, as JSON), and exit: the
+    /// parameter search keeps it within a real grand's 1/12 to 1/17
+    /// (tools/compare_search.py). Alone: not with another headless command.
+    #[arg(long, conflicts_with_all = ["score", "strike", "retouch", "no_model"])]
+    c8_strike: bool,
     /// With --score: real pianos left out of the band (their keys, comma separated).
     #[arg(long, value_delimiter = ',', requires = "score")]
     band_without: Vec<String>,
-    /// With --score or --retouch: threads rendering and measuring.
+    /// With --score, --retouch or --strike: threads rendering and measuring.
     #[arg(long, default_value_t = 5, requires = "headless")]
     score_threads: usize,
     /// With --score: also write every key's and layer's value of the model
@@ -76,7 +83,7 @@ struct Cli {
     #[arg(long, default_value = "match", requires = "retouch")]
     retouch_target: String,
     /// With --retouch: the tables retouched (comma separated).
-    #[arg(long, value_delimiter = ',', default_value = "voicing,unison,strike,blow", requires = "retouch")]
+    #[arg(long, value_delimiter = ',', default_value = "voicing,unison,blow", requires = "retouch")]
     retouch_tables: Vec<String>,
     /// With --retouch: the layers fitted, pp, mf, ff (default: mf and ff
     /// where the reference has them).
@@ -95,6 +102,29 @@ struct Cli {
     /// isolation.json.
     #[arg(long, requires = "retouch")]
     retouch_isolation: bool,
+    /// No window: place each key's hammer along its strings (`[technician]`
+    /// strike), in a pass of its own before the retouch: the comb of the
+    /// partials read where it shows, trial places in the treble
+    /// (docs/technician.md, "The strike point"). The reference: a note set's
+    /// key (`splendid`); `none` with --strike-target even.
+    #[arg(long, value_name = "REFERENCE", conflicts_with_all = ["no_model", "score", "retouch"])]
+    strike: Option<String>,
+    /// With --strike: `match` the reference's line and its treble's balance
+    /// key by key, or `even` the model's own treble.
+    #[arg(long, default_value = "match", requires = "strike")]
+    strike_target: String,
+    /// With --strike: the layers judged, pp, mf, ff (default: mf and ff
+    /// where the reference has them).
+    #[arg(long, value_delimiter = ',', requires = "strike")]
+    strike_layers: Vec<String>,
+    /// With --strike: weight of the step from one key to the next in the
+    /// treble.
+    #[arg(long, default_value_t = strike::SMOOTH, requires = "strike")]
+    strike_smooth: f64,
+    /// With --strike: folder of the output (technician.toml, retouched.toml,
+    /// report.json, report.md).
+    #[arg(long, value_name = "DIR", default_value = "out/strike", requires = "strike")]
+    strike_out: PathBuf,
 }
 
 /// The repository: the folder holding bench/references.json, from the
@@ -157,9 +187,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("nothing to compare: no note set found and --no-model".into());
     }
     let cache_file = cache.join(format!("measures-v{}.json", measure::VERSION));
+    if cli.c8_strike {
+        let spec = spec.as_ref().ok_or("--c8-strike needs the model")?;
+        let played = spec.quality.apply(&spec.model).with_macros();
+        let n = played.note(108);
+        let mut law = played;
+        law.strike_ratio_spread = 0.0;
+        law.technician.strike = piano_core::params::KeyTable::FLAT;
+        println!("{}", serde_json::json!({ "law": law.note(108).strike_pos, "hung": n.strike_hung, "played": n.strike_pos }));
+        return Ok(());
+    }
     if let Some(out) = &cli.score {
         let spec = spec.as_ref().ok_or("--score needs the model")?;
         return score::run(srcs, spec, cache_file, &cli.band_without, cli.score_threads, out, cli.score_notes);
+    }
+    if let Some(reference) = &cli.strike {
+        let spec = spec.as_ref().ok_or("--strike needs the model")?;
+        let target = retouch::Target::parse(&cli.strike_target).ok_or("--strike-target: match or even")?;
+        let layers = cli.strike_layers.iter().map(|l| sources::parse_layer(l.trim()).ok_or("--strike-layers: pp, mf or ff")).collect::<Result<Vec<_>, _>>()?;
+        if !(cli.strike_smooth >= 0.0 && cli.strike_smooth.is_finite()) {
+            return Err("--strike-smooth: a weight of 0 or more".into());
+        }
+        let opts = strike::Options { reference: reference.clone(), target, layers, smooth: cli.strike_smooth, out: cli.strike_out.clone(), threads: cli.score_threads };
+        return strike::run(srcs, &root, &spec.model, spec.quality, preset.as_deref(), cache_file, &opts);
     }
     if let Some(reference) = &cli.retouch {
         let spec = spec.as_ref().ok_or("--retouch needs the model")?;
@@ -167,7 +217,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let tables = cli
             .retouch_tables
             .iter()
-            .map(|t| retouch::Table::parse(t).ok_or_else(|| format!("--retouch-tables: {t:?} is not voicing, unison, strike or blow")))
+            .map(|t| match retouch::Table::parse(t) {
+                Some(retouch::Table::Strike) => Err("--retouch-tables: the strike point has its own pass, --strike, run before the retouch (docs/technician.md)".to_string()),
+                Some(t) => Ok(t),
+                None => Err(format!("--retouch-tables: {t:?} is not voicing, unison or blow")),
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let layers = cli.retouch_layers.iter().map(|l| sources::parse_layer(l.trim()).ok_or("--retouch-layers: pp, mf or ff")).collect::<Result<Vec<_>, _>>()?;
         if !(cli.retouch_smooth >= 0.0 && cli.retouch_smooth.is_finite()) {

@@ -21,6 +21,9 @@ pub use crate::voice::MAX_MODES;
 /// Internal processing granularity; also the fixed delay (samples) of the
 /// bridge displacement fed back to the strings.
 pub const SUB_BLOCK: usize = 64;
+/// Equaliser settings a sub-block records at their frames (beyond, the
+/// later ones share the last recorded frame).
+const EQ_CHANGES: usize = 16;
 /// Output scaling without soundboard: bridge force (N) to full scale.
 /// Lowered by 2.7 dB with the faster hammer law (docs/brightness.md), same
 /// loudness for recorded performances; raised by 6 dB with the pressure
@@ -273,6 +276,14 @@ pub struct Engine {
     base: PianoModel,
     /// Output gain, smoothed towards `live.output_gain_db`.
     gain: f32,
+    /// The recording chain's equaliser on every output channel, the last
+    /// stage (`live.eq`, crate::eq).
+    eq: crate::eq::EqStage,
+    /// The equaliser's settings after each of the sub-block's events that
+    /// changed them, with their frame in the sub-block: the stage filters
+    /// the output span by span, each with the settings in force.
+    eq_changes: [(usize, crate::eq::Eq); EQ_CHANGES],
+    n_eq_changes: usize,
     voices: Vec<Voice>,
     /// Pedal positions, 0–1.
     sustain: f64,
@@ -511,6 +522,9 @@ impl Engine {
             live,
             base,
             gain: db_to_gain(live.output_gain_db + OUTPUT_LEVEL_DB),
+            eq: crate::eq::EqStage::settled(cfg.sample_rate, &live.eq),
+            eq_changes: [(0, crate::eq::Eq::FLAT); EQ_CHANGES],
+            n_eq_changes: 0,
             voices,
             sustain: 0.0,
             board_load: 1.0,
@@ -818,6 +832,8 @@ impl Engine {
         while s0 < len {
             let s1 = (s0 + SUB_BLOCK).min(len);
             let n_ev = events[ev..].iter().take_while(|e| (e.frame as usize) < s1 || s1 == len).count();
+            let eq_start = self.live.eq;
+            self.n_eq_changes = 0;
             self.sub_block(&events[ev..ev + n_ev], s0, s1 - s0);
             let mics = &self.mic_buf[..self.n_mics];
             let written = if per_mic {
@@ -852,6 +868,20 @@ impl Engine {
             for o in out.iter_mut().skip(written) {
                 o[s0..s1].fill(0.0);
             }
+            // The recording chain's equaliser, last, on every channel
+            // written, span by span between the frames of this sub-block's
+            // equaliser changes, each with the settings in force from its
+            // frame (nothing at all when off or flat).
+            let n = written.min(out.len());
+            let (mut a, mut eq) = (s0, eq_start);
+            for &(f, next) in &self.eq_changes[..self.n_eq_changes] {
+                if s0 + f > a {
+                    self.eq.process(&eq, &mut out[..n], a, s0 + f);
+                    a = s0 + f;
+                }
+                eq = next;
+            }
+            self.eq.process(&eq, &mut out[..n], a, s1);
             ev += n_ev;
             s0 = s1;
         }
@@ -901,6 +931,11 @@ impl Engine {
             pos = f;
             self.now = t0 + f as u64;
             self.handle(ev.event);
+            if let Event::Param { id, .. } = ev.event
+                && id.path().starts_with("eq.")
+            {
+                self.record_eq(f);
+            }
         }
         self.land_returns(t0, pos, len);
         self.render(pos, len);
@@ -1438,6 +1473,21 @@ impl Engine {
             Event::Param { id, value } => {
                 id.set(&mut self.base, value as f64);
                 self.refresh_live();
+            }
+        }
+    }
+
+    /// Records the equaliser's settings as they now stand, from frame `f`
+    /// of the sub-block on: several changes at one frame make one, and
+    /// beyond [`EQ_CHANGES`] the later ones replace the last recorded
+    /// settings at its frame. No allocation.
+    fn record_eq(&mut self, f: usize) {
+        let eq = self.live.eq;
+        match self.n_eq_changes {
+            n if n > 0 && (self.eq_changes[n - 1].0 == f || n == EQ_CHANGES) => self.eq_changes[n - 1].1 = eq,
+            n => {
+                self.eq_changes[n] = (f, eq);
+                self.n_eq_changes = n + 1;
             }
         }
     }

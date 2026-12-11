@@ -10,6 +10,7 @@ pub mod denormal;
 pub mod duplex;
 pub mod eigen;
 pub mod engine;
+pub mod eq;
 pub mod fem;
 pub mod forced;
 pub mod hammer;
