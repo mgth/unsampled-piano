@@ -16,9 +16,13 @@
 //! with the same 100 ms time constant. Without look-ahead the same
 //! computation over one sample is the plain limiter above.
 //!
-//! On top, every sample that leaves is held to what it needs under the
-//! ceiling in force now, so the ceiling holds whatever rounding does and
-//! when the ceiling is lowered with samples already in the delay line.
+//! The ceiling is kept per sample, with the levels: each sample's need is
+//! its level under the ceiling asked at its own frame. The window then sees
+//! a ceiling change coming as it sees a peak coming (a lowered ceiling at
+//! frame f brings the gain down along the ramp before f, as a look-ahead
+//! limiter whose threshold is automated does), and while on every sample
+//! that leaves is held to what it needs under its own frame's ceiling, so
+//! the ceiling holds whatever rounding does.
 //!
 //! The delay lines and the levels' history run all the time, the limiter
 //! off included. A change of the look-ahead (or the limiter switched on or
@@ -35,9 +39,10 @@
 //! output is always delayed by D: the look-ahead (at most D) sets only the
 //! window, which runs on the levels D − L samples behind, and a change of
 //! it, or the limiter switched on or off, rebuilds the window without
-//! moving the output. The settings then travel with the delayed sound: a
-//! change asked at an input sample applies D samples later, when that
-//! sample leaves, so in the compensated export it lands at its own frame.
+//! moving the output. The switch and the look-ahead then travel with the
+//! delayed sound: a change asked at an input sample applies D samples
+//! later, when that sample leaves, so in the compensated export it lands at
+//! its own frame (the queue holds one change per sample of the delay).
 
 use crate::mics::MAX_MICS;
 
@@ -47,9 +52,6 @@ const RELEASE_S: f64 = 0.1;
 pub const MAX_LOOKAHEAD_S: f64 = 0.005;
 /// Crossfade (s) from one delay to another.
 const CROSSFADE_S: f64 = 0.005;
-/// Settings changes waiting for the delayed sound (fixed delay): beyond
-/// this many within D samples, the oldest applies early.
-const PENDING: usize = 64;
 
 pub struct Limiter {
     /// The gain as smoothed (falls along the box filter, released).
@@ -60,19 +62,19 @@ pub struct Limiter {
     /// window is rebuilt from the last 2·L samples).
     cap: usize,
     hist: usize,
-    /// The look-ahead and the ceiling the window is built for (infinite:
-    /// off).
+    /// The look-ahead the window is built for, and whether the limiter is
+    /// on (off: the gain goes back to 1).
     ahead: usize,
-    ceiling: f32,
+    on: bool,
     /// The look-ahead asked for (taken once a crossfade under way ends).
     want: usize,
     /// The output's delay held whatever the look-ahead (offline renders).
     fixed: Option<usize>,
-    /// With it, the settings last asked (ceiling, look-ahead) and those
-    /// waiting for their sample to leave: (time, ceiling, look-ahead), a
-    /// ring from `queue_head`, `queued` long.
-    asked: (f32, usize),
-    queue: [(u64, f32, usize); PENDING],
+    /// With it, the switch and look-ahead last asked and those waiting for
+    /// their sample to leave: (time, on, look-ahead), a ring from
+    /// `queue_head`, `queued` long, room for one per sample of the delay.
+    asked: (bool, usize),
+    queue: Vec<(u64, bool, usize)>,
     queue_head: usize,
     queued: usize,
     /// Per sample, the gain's ramp back to 1 once switched off.
@@ -81,18 +83,19 @@ pub struct Limiter {
     from: usize,
     fade_left: usize,
     fade: usize,
-    /// Each channel's delay line and the channels' linked level per sample
-    /// (rings of `hist` at `pos`, sample count `t`), and how many channels
-    /// the last block had.
+    /// Each channel's delay line, the channels' linked level and the
+    /// ceiling asked per sample (infinite: off) (rings of `hist` at `pos`,
+    /// sample count `t`), and how many channels the last block had.
     delay: Box<[Vec<f32>; MAX_MICS]>,
     peaks: Vec<f32>,
+    ceils: Vec<f32>,
     pos: usize,
     t: u64,
     channels: usize,
-    /// The sliding maximum's candidates (times, levels; a ring of `hist`
+    /// The sliding minimum's candidates (times, needs; a ring of `hist`
     /// from `head`, `count` long) and the box filter's needs and sum.
-    max_t: Vec<u64>,
-    max_v: Vec<f32>,
+    min_t: Vec<u64>,
+    min_v: Vec<f32>,
     head: usize,
     count: usize,
     boxed: Vec<f32>,
@@ -115,11 +118,11 @@ impl Limiter {
             cap,
             hist,
             ahead: 0,
-            ceiling: f32::INFINITY,
+            on: false,
             want: 0,
             fixed: None,
-            asked: (f32::INFINITY, 0),
-            queue: [(0, f32::INFINITY, 0); PENDING],
+            asked: (false, 0),
+            queue: vec![(0, false, 0); cap + 1],
             queue_head: 0,
             queued: 0,
             unity_step: 0.0,
@@ -128,11 +131,12 @@ impl Limiter {
             fade: ((CROSSFADE_S * sample_rate).round() as usize).max(1),
             delay: Box::new(std::array::from_fn(|_| vec![0.0; hist])),
             peaks: vec![0.0; hist],
+            ceils: vec![f32::INFINITY; hist],
             pos: 0,
             t: 0,
             channels: 0,
-            max_t: vec![0; hist],
-            max_v: vec![0.0; hist],
+            min_t: vec![0; hist],
+            min_v: vec![1.0; hist],
             head: 0,
             count: 0,
             boxed: vec![1.0; cap],
@@ -198,49 +202,51 @@ impl Limiter {
             }
         }
         self.channels = n;
-        let (ceiling, ahead) = match ceiling {
-            Some(c) if c.is_finite() && c > 0.0 => (c, ahead.min(self.fixed.unwrap_or(self.cap - 1))),
-            _ => (f32::INFINITY, 0),
+        let (ceiling, on, ahead) = match ceiling {
+            Some(c) if c.is_finite() && c > 0.0 => (c, true, ahead.min(self.fixed.unwrap_or(self.cap - 1))),
+            _ => (f32::INFINITY, false, 0),
         };
         match self.fixed {
             // Applied when the next input sample leaves, D samples on.
             Some(d) => {
-                if (ceiling, ahead) != self.asked {
-                    self.asked = (ceiling, ahead);
-                    if self.queued == PENDING {
-                        let (_, c, a) = self.queue[self.queue_head];
-                        self.queue_head = (self.queue_head + 1) % PENDING;
+                if (on, ahead) != self.asked {
+                    self.asked = (on, ahead);
+                    let room = self.queue.len();
+                    if self.queued == room {
+                        // Never with one change per sample at most.
+                        let (_, o, a) = self.queue[self.queue_head];
+                        self.queue_head = (self.queue_head + 1) % room;
                         self.queued -= 1;
-                        self.apply(c, a);
+                        self.apply(o, a);
                     }
-                    self.queue[(self.queue_head + self.queued) % PENDING] = (self.t + d as u64, ceiling, ahead);
+                    self.queue[(self.queue_head + self.queued) % room] = (self.t + d as u64, on, ahead);
                     self.queued += 1;
                 }
             }
-            None => self.apply(ceiling, ahead),
+            None => self.apply(on, ahead),
         }
         let len = out.first().map_or(0, |o| o.len());
         let mut lowest = 1.0f32;
         for i in 0..len {
             while self.queued > 0 && self.queue[self.queue_head].0 <= self.t {
-                let (_, c, a) = self.queue[self.queue_head];
-                self.queue_head = (self.queue_head + 1) % PENDING;
+                let (_, o, a) = self.queue[self.queue_head];
+                self.queue_head = (self.queue_head + 1) % self.queue.len();
                 self.queued -= 1;
-                self.apply(c, a);
+                self.apply(o, a);
             }
-            let ceiling = self.ceiling;
             let peak = out[..n].iter().fold(0.0f32, |m, o| m.max(o[i].abs()));
             for (c, o) in out[..n].iter().enumerate() {
                 self.delay[c][self.pos] = o[i];
             }
             self.peaks[self.pos] = peak;
+            self.ceils[self.pos] = ceiling;
             let lag = self.lag();
-            let level = self.peaks[(self.pos + self.hist - lag) % self.hist];
-            let b = self.push(self.t + self.cap as u64 - lag as u64, level);
+            let behind = (self.pos + self.hist - lag) % self.hist;
+            let b = self.push(self.t + self.cap as u64 - lag as u64, need(self.peaks[behind], self.ceils[behind]));
             // Off: up to exactly 1 along the ramp. On: falls at once, comes
             // back with the release, snapping to the target once within
             // 1e-6 or when a step no longer moves it (f32).
-            self.gain = if self.ceiling.is_infinite() {
+            self.gain = if !self.on {
                 (self.gain + self.unity_step.max(1e-6)).min(1.0)
             } else if b - self.gain < 1e-6 {
                 b
@@ -250,15 +256,20 @@ impl Limiter {
             };
             let delay = self.latency();
             let at = (self.pos + self.hist - delay) % self.hist;
-            let mut g = self.gain.min(need(self.peaks[at], ceiling));
+            // Each sample held to its own frame's ceiling while on; off, the
+            // gain's ramp back to 1 alone (the limiting fades out).
+            let held = |k: usize| if self.on { need(self.peaks[k], self.ceils[k]) } else { 1.0 };
+            let mut g = self.gain.min(held(at));
             if self.fade_left > 0 {
+                // Each tap under its own samples' ceilings.
                 let was = (self.pos + self.hist - self.from) % self.hist;
-                g = g.min(need(self.peaks[was], ceiling));
+                let g_was = self.gain.min(held(was));
                 let a = 1.0 - self.fade_left as f32 / self.fade as f32;
                 for (c, o) in out[..n].iter_mut().enumerate() {
                     let line = &self.delay[c];
-                    o[i] = g * ((1.0 - a) * line[was] + a * line[at]);
+                    o[i] = (1.0 - a) * g_was * line[was] + a * g * line[at];
                 }
+                g = g.min(g_was);
                 self.fade_left -= 1;
             } else if delay > 0 || g < 1.0 {
                 for (c, o) in out[..n].iter_mut().enumerate() {
@@ -275,15 +286,14 @@ impl Limiter {
         lowest
     }
 
-    /// Puts a ceiling (infinite: off) and a look-ahead in force.
-    fn apply(&mut self, ceiling: f32, ahead: usize) {
-        if ceiling != self.ceiling {
+    /// Puts the switch and a look-ahead in force.
+    fn apply(&mut self, on: bool, ahead: usize) {
+        if on != self.on {
             // Switched off: back to unity over a crossfade's length.
-            if ceiling.is_infinite() {
+            if !on {
                 self.unity_step = (1.0 - self.gain).max(0.0) / self.fade as f32;
             }
-            self.ceiling = ceiling;
-            self.rebuild();
+            self.on = on;
         }
         self.want = ahead;
         self.retarget();
@@ -305,31 +315,32 @@ impl Limiter {
         self.rebuild();
     }
 
-    /// One level into the sliding maximum (over `ahead + 1` samples) and its
-    /// need into the box filter; returns the box filter's output.
-    fn push(&mut self, t: u64, peak: f32) -> f32 {
+    /// One sample's need into the sliding minimum (over `ahead + 1`
+    /// samples) and the minimum into the box filter; returns the box
+    /// filter's output.
+    fn push(&mut self, t: u64, need: f32) -> f32 {
         let w = self.ahead + 1;
-        // The oldest candidate leaves first, then the smaller ones behind.
-        if self.count > 0 && self.max_t[self.head] + (w as u64) <= t {
+        // The oldest candidate leaves first, then the larger ones behind.
+        if self.count > 0 && self.min_t[self.head] + (w as u64) <= t {
             self.head = (self.head + 1) % self.hist;
             self.count -= 1;
         }
-        while self.count > 0 && self.max_v[(self.head + self.count - 1) % self.hist] <= peak {
+        while self.count > 0 && self.min_v[(self.head + self.count - 1) % self.hist] >= need {
             self.count -= 1;
         }
         let back = (self.head + self.count) % self.hist;
-        self.max_t[back] = t;
-        self.max_v[back] = peak;
+        self.min_t[back] = t;
+        self.min_v[back] = need;
         self.count += 1;
-        let m = need(self.max_v[self.head], self.ceiling);
+        let m = self.min_v[self.head];
         let slot = (t % w as u64) as usize;
         self.box_sum += m as f64 - self.boxed[slot] as f64;
         self.boxed[slot] = m;
         ((self.box_sum / w as f64) as f32).min(1.0)
     }
 
-    /// The window for the look-ahead and ceiling in force, from the levels'
-    /// history: the last 2·L samples go through it again.
+    /// The window for the look-ahead in force, from the levels' and
+    /// ceilings' history: the last 2·L samples go through it again.
     fn rebuild(&mut self) {
         let w = self.ahead + 1;
         self.head = 0;
@@ -343,8 +354,8 @@ impl Limiter {
         let back = (2 * self.ahead) as u64;
         for k in end.saturating_sub(back)..end {
             let at = (self.pos + self.hist - (self.t + self.cap as u64 - k) as usize) % self.hist;
-            let peak = self.peaks[at];
-            self.push(k, peak);
+            let n = need(self.peaks[at], self.ceils[at]);
+            self.push(k, n);
         }
     }
 
@@ -354,10 +365,11 @@ impl Limiter {
             line.fill(0.0);
         }
         self.peaks.fill(0.0);
+        self.ceils.fill(f32::INFINITY);
         self.gain = 1.0;
         self.fade_left = 0;
         self.ahead = self.want;
-        self.asked = (self.ceiling, self.want);
+        self.asked = (self.on, self.want);
         self.queued = 0;
         self.pos = 0;
         self.t = 0;
@@ -434,8 +446,9 @@ mod tests {
         (0..n).map(|i| amp(i) * (std::f64::consts::TAU * freq * i as f64 / sr).sin() as f32).collect()
     }
 
-    /// Lowering the ceiling with samples already in the delay line: none
-    /// leaves above the new ceiling (review of #110, remark 1).
+    /// Lowering the ceiling with samples already in the delay line: those
+    /// leave under the ceiling of their own frame, the new ones under the
+    /// new ceiling (review of #110, remarks 1 and 30).
     #[test]
     fn a_lowered_ceiling_holds_for_the_delayed_samples() {
         let mut lim = Limiter::new(48_000.0);
@@ -445,7 +458,9 @@ mod tests {
         let mut x = vec![0.8f32; 512];
         let mut y = x.clone();
         lim.process_channels(&mut [&mut x, &mut y], Some(0.5), 96);
-        assert!(x.iter().chain(&y).all(|v| v.abs() <= 0.5 * (1.0 + 1e-6)), "{}", x[0]);
+        assert!(x[96..].iter().chain(&y[96..]).all(|v| v.abs() <= 0.5 * (1.0 + 1e-6)), "{}", x[96]);
+        // The delayed ones come down along the ramp to meet it.
+        assert!(x[95] < 0.8 && x[95] > 0.5 && x[0] <= 0.8, "{} {}", x[0], x[95]);
     }
 
     /// The look-ahead swept every callback, longer than the callback: the
@@ -726,5 +741,77 @@ mod tests {
         lim.process_channels(&mut [&mut x], Some(1.0), 96);
         assert_eq!(lim.latency(), 48);
         assert!(x.iter().all(|v| v.abs() <= 1.0 + 1e-6));
+    }
+
+    /// A loud chord-like signal, peaks well over 0.5.
+    fn loud(sr: f64, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|k| {
+                let t = k as f32 / sr as f32;
+                0.6 * (std::f32::consts::TAU * 220.0 * t).sin() + 0.5 * (std::f32::consts::TAU * 277.0 * t).sin()
+            })
+            .collect()
+    }
+
+    /// Runs `x` in blocks of `step` samples, `settings(frame)` giving the
+    /// ceiling and look-ahead asked at each block's first frame.
+    fn run(lim: &mut Limiter, x: &[f32], step: usize, settings: impl Fn(usize) -> (Option<f32>, usize)) -> Vec<f32> {
+        let mut out = x.to_vec();
+        for (b, c) in out.chunks_mut(step).enumerate() {
+            let (ceiling, ahead) = settings(b * step);
+            lim.process_channels(&mut [c], ceiling, ahead);
+        }
+        out
+    }
+
+    /// Under a fixed delay, a look-ahead changed at every sample from frame
+    /// f on (as dense as automation gets): the compensated output before f
+    /// is untouched; the queue never applies a change early (review of
+    /// #110, remark 30).
+    #[test]
+    fn under_a_fixed_delay_dense_automation_waits_for_its_frames() {
+        let sr = 48_000.0;
+        let d = Limiter::new(sr).max_lookahead();
+        let x = loud(sr, 8192);
+        let f = 2048;
+        let fixed = || {
+            let mut l = Limiter::new(sr);
+            l.set_fixed_delay(Some(d));
+            l
+        };
+        let plain = run(&mut fixed(), &x, 1, |_| (Some(0.5), 0));
+        let ramp = run(&mut fixed(), &x, 1, |k| (Some(0.5), if k < f { 0 } else { (k - f) % (d + 1) }));
+        assert_eq!(&ramp[..f + d], &plain[..f + d]);
+        assert_ne!(&ramp[f + d..], &plain[f + d..]);
+        // A ceiling ramp, a step every two samples: before f untouched, from
+        // f each sample under its own frame's ceiling.
+        let ceiling = |k: usize| if k < f { 0.9 } else { 0.9 - 0.4 * ((k - f) as f32 / 256.0).min(1.0) };
+        let stepped = run(&mut fixed(), &x, 2, |k| (Some(ceiling(k)), 0));
+        let flat = run(&mut fixed(), &x, 2, |_| (Some(0.9), 0));
+        assert_eq!(&stepped[..f + d], &flat[..f + d]);
+        for k in f..x.len() - d {
+            let frame = k - k % 2;
+            assert!(stepped[k + d].abs() <= ceiling(frame) * (1.0 + 1e-6), "frame {k}");
+        }
+    }
+
+    /// Playing (the delay follows the look-ahead L), a ceiling lowered at
+    /// frame f: samples of frames before f leave under their own ceiling;
+    /// the look-ahead's ramp starts L frames before f, as for a peak, so
+    /// nothing before f − L changes and from f on each sample keeps the new
+    /// ceiling (review of #110, remark 30).
+    #[test]
+    fn a_ceiling_change_is_seen_coming_like_a_peak() {
+        let sr = 48_000.0;
+        let x = loud(sr, 8192);
+        let (f, l) = (2048, 96);
+        let plain = run(&mut Limiter::new(sr), &x, 64, |_| (Some(1.0), l));
+        let lowered = run(&mut Limiter::new(sr), &x, 64, |k| (Some(if k < f { 1.0 } else { 0.5 }), l));
+        // Compensated by L.
+        assert_eq!(&lowered[..f], &plain[..f]);
+        for k in f - l..f {
+            assert!(lowered[k + l].abs() <= plain[k + l].abs() + 1e-6, "frame {k}");
+        }
+        assert!(lowered[f + l..].iter().all(|v| v.abs() <= 0.5 * (1.0 + 1e-6)));
     }
 }
