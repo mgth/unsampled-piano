@@ -45,7 +45,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PIECES = ["grieg_butterfly", "mz_331_2", "chpn-p19", "schu_143_3", "liz_et6", "chpn-e01"]
 CEILING_DB = -1.0
 RELEASE_S = 0.1
-# The machine's budget: jobs × threads per render stay within it.
+# The machine's budget: jobs × threads per render (voices and the instrument's
+# build, PIANO_BUILD_THREADS) stay within it; Cargo builds on as many.
 MAX_THREADS = 16
 # The guard's tolerances (--check).
 MAX_MEAN_DB = 1.5
@@ -55,7 +56,7 @@ MAX_LIMITER_DB = 2.0
 
 def build():
     """Build the renderer with Cargo and return the executable it reports."""
-    r = subprocess.run(["nice", "-n", "19", "ionice", "-c3", "cargo", "build", "--release", "-p", "piano-render",
+    r = subprocess.run(["nice", "-n", "19", "ionice", "-c3", "cargo", "build", "--release", "-j", str(MAX_THREADS), "-p", "piano-render",
                         "--message-format=json-render-diagnostics"],
                        cwd=ROOT, stdout=subprocess.PIPE, text=True)
     if r.returncode != 0:
@@ -224,7 +225,10 @@ def main():
             cmd += ["--listening", l]
         wav = os.path.join(out, f"{name}.wav")
         cmd += ["midi", os.path.join(a.mus, f"MAPS_MUS-{name}_ENSTDkCl.mid"), wav]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        # The instrument's build runs on threads of its own (half the
+        # machine by default): held to the render's share as well.
+        env = dict(os.environ, PIANO_BUILD_THREADS=str(threads), RAYON_NUM_THREADS=str(threads))
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
         if r.returncode != 0:
             raise RuntimeError(f"rendering {name} failed (status {r.returncode}):\n{r.stderr.strip()}")
         return wav

@@ -17,12 +17,31 @@ pub fn map<T: Send, F: Fn(usize) -> T + Sync>(n: usize, f: F) -> Vec<T> {
     map_limited(n, usize::MAX, f)
 }
 
+/// `PIANO_BUILD_THREADS`, when set: the build's threads in all, a map
+/// inside another's worker running on that worker alone (a tool running
+/// several renderers at once keeps the machine's budget with it:
+/// tools/output_level.py). Unset, each map takes half the hardware threads.
+fn budget() -> Option<usize> {
+    static THREADS: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| std::env::var("PIANO_BUILD_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0))
+}
+
+thread_local! {
+    /// This thread is a map's worker.
+    static IN_MAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn build_threads() -> usize {
+    match budget() {
+        Some(_) if IN_MAP.with(|w| w.get()) => 1,
+        Some(n) => n,
+        None => std::thread::available_parallelism().map_or(1, |p| (p.get() / 2).max(1)),
+    }
+}
+
 /// [`map`] on at most `limit` threads: for items that each hold much memory.
 pub fn map_limited<T: Send, F: Fn(usize) -> T + Sync>(n: usize, limit: usize, f: F) -> Vec<T> {
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |p| (p.get() / 2).max(1))
-        .min(n)
-        .min(limit.max(1));
+    let threads = build_threads().min(n).min(limit.max(1));
     if threads <= 1 {
         return (0..n).map(f).collect();
     }
@@ -31,6 +50,7 @@ pub fn map_limited<T: Send, F: Fn(usize) -> T + Sync>(n: usize, limit: usize, f:
         let workers: Vec<_> = (0..threads)
             .map(|_| {
                 s.spawn(|| {
+                    IN_MAP.with(|w| w.set(true));
                     let mut out = Vec::new();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);

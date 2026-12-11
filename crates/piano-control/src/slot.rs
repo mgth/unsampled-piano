@@ -287,6 +287,12 @@ impl EngineSlot {
             }
         }
         self.swapped = swapped;
+        if swapped {
+            // A new instrument brings its own output-stage settings, taken
+            // before it plays this block's events (they apply at their
+            // frames, in `output_stage`).
+            self.stage = *self.current.live_model();
+        }
         self.journal_from = self.ev_new.len();
         while self.ev_new.len() < MAX_EVENTS / 2 {
             // Parameters, then the notes the interface plays that the
@@ -393,10 +399,6 @@ impl EngineSlot {
         let _guard = piano_core::denormal::DenormalGuard::new();
         let len = out.first().map_or(0, |o| o.len());
         let n_ch = out.len();
-        if self.swapped {
-            // A new instrument brings its own settings.
-            self.stage = *self.current.live_model();
-        }
         let (mut squeezed, mut lowest) = (0.0f64, 1.0f32);
         let mut from = 0usize;
         let mut k = 0usize;

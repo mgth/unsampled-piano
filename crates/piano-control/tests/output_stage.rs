@@ -78,13 +78,14 @@ fn the_look_ahead_delays_and_keeps_the_ceiling() {
 
 /// A change of the output stage applies from its own frame: the look-ahead
 /// switched on at the block's last frame leaves the frames before it as
-/// they are (review of #110, remark 3).
+/// they are (review of #110, remark 3), the block a rebuilt instrument
+/// comes in included.
 #[test]
 fn an_output_stage_change_applies_at_its_frame() {
     const N: usize = 1024;
-    let run = |param_frame: Option<u32>| {
+    let run = |param_frame: Option<u32>, swap: bool| {
         let model = PianoModel { output_gain_db: 20.0, ..PianoModel::default() };
-        let cfg = EngineConfig { max_block: N, ..Default::default() };
+        let cfg = EngineConfig { max_block: N, model, ..Default::default() };
         let (_control, mut slot) = piano_control::new(model, cfg);
         let mut left = Vec::new();
         for b in 0..4 {
@@ -97,17 +98,43 @@ fn an_output_stage_change_applies_at_its_frame() {
             {
                 events.push(TimedEvent { frame: f, event: Event::Param { id: LiveParam::LimiterLookaheadMs, value: 2.0 } });
             }
+            if b == 2 && swap {
+                slot.inject(Box::new(piano_core::Engine::new(cfg)));
+            }
             let (mut l, mut r) = ([0.0f32; N], [0.0f32; N]);
             slot.process_stereo(&events, &mut l, &mut r);
             left.extend_from_slice(&l);
         }
         left
     };
-    let plain = run(None);
-    let late = run(Some(N as u32 - 1));
-    let early = run(Some(0));
-    // Up to the change's frame, nothing differs.
-    assert_eq!(&late[..3 * N - 1], &plain[..3 * N - 1]);
-    // At frame 0 it does, from the block's start.
-    assert_ne!(&early[2 * N..2 * N + 64], &plain[2 * N..2 * N + 64]);
+    for swap in [false, true] {
+        let plain = run(None, swap);
+        let late = run(Some(N as u32 - 1), swap);
+        let early = run(Some(0), swap);
+        // Up to the change's frame, nothing differs.
+        assert_eq!(&late[..3 * N - 1], &plain[..3 * N - 1], "swap {swap}");
+        // At frame 0 it does, from the block's start.
+        assert_ne!(&early[2 * N..2 * N + 64], &plain[2 * N..2 * N + 64], "swap {swap}");
+    }
+}
+
+/// A query that only looks (`status_peek`: the MCP server, a rebuild being
+/// waited for) leaves the counters and peaks to the reader that shows them
+/// (review of #110, remark 7).
+#[test]
+fn a_peek_leaves_the_counters_to_the_reader() {
+    let model = PianoModel { output_gain_db: 20.0, limiter: 0.0, ..PianoModel::default() };
+    let cfg = EngineConfig { max_block: BS, ..Default::default() };
+    let (control, mut slot) = piano_control::new(model, cfg);
+    let events: Vec<TimedEvent> = [60, 64, 67, 72, 76].iter().map(|&note| TimedEvent { frame: 0, event: Event::NoteOn { note, velocity: 120 } }).collect();
+    for b in 0..40 {
+        let (mut l, mut r) = ([0.0f32; BS], [0.0f32; BS]);
+        slot.process_stereo(if b == 0 { &events } else { &[] }, &mut l, &mut r);
+    }
+    let peek = control.status_peek();
+    assert!(peek.clipped > 0 && peek.peak > 1.0, "{} clipped, peak {}", peek.clipped, peek.peak);
+    let read = control.status();
+    assert_eq!((read.clipped, read.peak), (peek.clipped, peek.peak));
+    let again = control.status();
+    assert_eq!((again.clipped, again.peak), (0, 0.0));
 }

@@ -197,6 +197,8 @@ impl OutputStage {
     }
 
     fn process(&mut self, out: &mut [&mut [f32]]) {
+        // The filters' tails decay here, after the engine's own guard.
+        let _guard = piano_core::denormal::DenormalGuard::new();
         let m = &self.model;
         self.compressed_db = self.compressed_db.max(self.compressor.process(out, &m.compressor));
         let ceiling = (m.limiter >= 0.5).then(|| 10f32.powf(m.limiter_ceiling_db.min(0.0) as f32 / 20.0));

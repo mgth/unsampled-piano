@@ -136,6 +136,18 @@ impl Plugin for Piano {
         context: &mut impl ActivateContext<Self>,
     ) -> bool {
         let params = &self.shared.params;
+        // Activated again at the same rate (a CLAP host restarts the plugin
+        // when the look-ahead's latency changes): the instrument stays as it
+        // plays, held notes, pedals and ringing strings. A state the host
+        // restored meanwhile is the supervisor's to load.
+        if let Some(slot) = &self.slot
+            && buffer_config.sample_rate as f64 == self.sample_rate
+            && self.shared.control.lock().unwrap().is_some()
+        {
+            self.latency = slot.latency() as u32;
+            context.set_latency_samples(self.latency);
+            return true;
+        }
         params.restored.store(false, Ordering::Release);
         let model = params.model();
         self.sample_rate = buffer_config.sample_rate as f64;

@@ -24,8 +24,11 @@
 //! off included. A change of the look-ahead (or the limiter switched on or
 //! off, which is a look-ahead of 0 and no ceiling) rebuilds the window from
 //! that history and moves from the old delay to the new one with a 5 ms
-//! crossfade: no gap, no click, whatever the automation does. A channel
-//! that comes back (one output per microphone again) starts from silence.
+//! crossfade: no gap, no click, whatever the automation does. A change that
+//! comes during a crossfade waits for it to end, then goes to the latest
+//! look-ahead asked. Switched off, the gain goes back to exactly 1 along a
+//! 5 ms ramp, after which the samples pass as they are. A channel that
+//! comes back (one output per microphone again) starts from silence.
 
 use crate::mics::MAX_MICS;
 
@@ -49,6 +52,10 @@ pub struct Limiter {
     /// off).
     ahead: usize,
     ceiling: f32,
+    /// The look-ahead asked for (taken once a crossfade under way ends).
+    want: usize,
+    /// Per sample, the gain's ramp back to 1 once switched off.
+    unity_step: f32,
     /// Crossfade from the delay `from` (samples left of `fade`).
     from: usize,
     fade_left: usize,
@@ -88,6 +95,8 @@ impl Limiter {
             hist,
             ahead: 0,
             ceiling: f32::INFINITY,
+            want: 0,
+            unity_step: 0.0,
             from: 0,
             fade_left: 0,
             fade: ((CROSSFADE_S * sample_rate).round() as usize).max(1),
@@ -143,18 +152,16 @@ impl Limiter {
             Some(c) if c.is_finite() && c > 0.0 => (c, ahead.min(self.cap - 1)),
             _ => (f32::INFINITY, 0),
         };
-        if ahead != self.ahead || ceiling != self.ceiling {
-            if ahead != self.ahead {
-                // Nothing played yet: the new delay at once.
-                if self.t > 0 && !(self.fade_left > 0 && self.fade_left * 2 > self.fade) {
-                    self.from = self.ahead;
-                }
-                self.fade_left = if self.t > 0 { self.fade } else { 0 };
+        if ceiling != self.ceiling {
+            // Switched off: back to unity over a crossfade's length.
+            if ceiling.is_infinite() {
+                self.unity_step = (1.0 - self.gain).max(0.0) / self.fade as f32;
             }
-            self.ahead = ahead;
             self.ceiling = ceiling;
             self.rebuild();
         }
+        self.want = ahead;
+        self.retarget();
         let len = out.first().map_or(0, |o| o.len());
         let mut lowest = 1.0f32;
         for i in 0..len {
@@ -164,12 +171,16 @@ impl Limiter {
             }
             self.peaks[self.pos] = peak;
             let b = self.push(self.t, peak);
-            // Falls at once; comes back with the release, snapping to the
-            // target once within 1e-6.
-            self.gain = if b - self.gain < 1e-6 {
+            // Off: up to exactly 1 along the ramp. On: falls at once, comes
+            // back with the release, snapping to the target once within
+            // 1e-6 or when a step no longer moves it (f32).
+            self.gain = if self.ceiling.is_infinite() {
+                (self.gain + self.unity_step.max(1e-6)).min(1.0)
+            } else if b - self.gain < 1e-6 {
                 b
             } else {
-                self.gain + (b - self.gain) * self.release
+                let next = self.gain + (b - self.gain) * self.release;
+                if next == self.gain { b } else { next }
             };
             let at = (self.pos + self.hist - self.ahead) % self.hist;
             let mut g = self.gain.min(need(self.peaks[at], ceiling));
@@ -190,8 +201,26 @@ impl Limiter {
             lowest = lowest.min(g);
             self.pos = (self.pos + 1) % self.hist;
             self.t += 1;
+            if self.fade_left == 0 && self.want != self.ahead {
+                self.retarget();
+            }
         }
         lowest
+    }
+
+    /// Moves to the look-ahead asked for, unless a crossfade is under way
+    /// (it is taken when that one ends): a crossfade from the delay in force
+    /// (at once when nothing played yet) and the window rebuilt.
+    fn retarget(&mut self) {
+        if self.want == self.ahead || self.fade_left > 0 {
+            return;
+        }
+        if self.t > 0 {
+            self.from = self.ahead;
+            self.fade_left = self.fade;
+        }
+        self.ahead = self.want;
+        self.rebuild();
     }
 
     /// One level into the sliding maximum (over `ahead + 1` samples) and its
@@ -241,6 +270,7 @@ impl Limiter {
         self.peaks.fill(0.0);
         self.gain = 1.0;
         self.fade_left = 0;
+        self.ahead = self.want;
         self.pos = 0;
         self.t = 0;
         self.rebuild();
@@ -389,7 +419,12 @@ mod tests {
             let lo = t + 1 - w.min(t + 1);
             let b = (needs[lo..=t].iter().map(|&v| v as f64).sum::<f64>() + (w - (t + 1 - lo)) as f64) / w as f64;
             let b = (b as f32).min(1.0);
-            gain = if b < gain || b - gain < 1e-6 { b } else { gain + (b - gain) * rel };
+            gain = if b - gain < 1e-6 {
+                b
+            } else {
+                let next = gain + (b - gain) * rel;
+                if next == gain { b } else { next }
+            };
             if t >= ahead {
                 let g = gain.min(need(peaks[t - ahead], ceiling));
                 worst = worst.max((out[t] - g * input[t - ahead]).abs());
@@ -415,5 +450,57 @@ mod tests {
         let (mut x, mut y, mut z) = (vec![0.1f32; 256], vec![0.1f32; 256], vec![0.0f32; 256]);
         lim.process_channels(&mut [&mut x, &mut y, &mut z], Some(0.9), ahead);
         assert!(z.iter().all(|&v| v == 0.0));
+    }
+
+    /// The look-ahead moved by one sample every 64 frames on a 220 Hz tone
+    /// under the ceiling: the output moves no more from one sample to the
+    /// next than the tone does (twice, for the crossfades' slopes) (review
+    /// of #110, remark 4).
+    #[test]
+    fn a_creeping_look_ahead_crossfades_smoothly() {
+        let sr = 48_000.0;
+        let mut lim = Limiter::new(sr);
+        let tone = |k: usize| 0.5 * (2.0 * std::f32::consts::PI * 220.0 * k as f32 / sr as f32).sin();
+        let input_step = (1..4800).map(|k| (tone(k) - tone(k - 1)).abs()).fold(0.0f32, f32::max);
+        let mut out = Vec::new();
+        for b in 0..400 {
+            let ahead = 96 + (b % 100).min(100 - b % 100);
+            let mut l: Vec<f32> = (0..64).map(|i| tone(64 * b + i)).collect();
+            let mut r = l.clone();
+            lim.process_channels(&mut [&mut l, &mut r], Some(1.0), ahead);
+            out.extend_from_slice(&l);
+        }
+        let step = out[200..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(step <= 2.0 * input_step, "output step {step}, input step {input_step}");
+    }
+
+    /// Switched off while it holds the gain down, the limiter goes back to
+    /// exactly unity within a crossfade's length, with or without
+    /// look-ahead, and from there the samples pass as they are (review of
+    /// #110, remark 23).
+    #[test]
+    fn switched_off_it_comes_back_to_unity() {
+        let sr = 48_000.0;
+        for ahead in [0, 96] {
+            let mut lim = Limiter::new(sr);
+            // The same level throughout: the output goes from the ceiling
+            // up to it.
+            let mut loud = [vec![4.0f32; 480], vec![4.0f32; 480]];
+            let [l, r] = &mut loud;
+            lim.process_channels(&mut [l, r], Some(1.0), ahead);
+            assert!(lim.gain < 0.3, "{}", lim.gain);
+            let mut steps = Vec::new();
+            for _ in 0..20 {
+                let mut x = [vec![4.0f32; 48], vec![4.0f32; 48]];
+                let [l, r] = &mut x;
+                lim.process_channels(&mut [l, r], None, ahead);
+                steps.extend_from_slice(&x[0]);
+            }
+            // After 5 ms (240 samples) of ramp, and the old tap gone.
+            assert!(steps[300..].iter().all(|&v| v == 4.0), "ahead {ahead}: {:?}", &steps[290..310]);
+            assert_eq!(lim.latency(), 0);
+            let jump = steps.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+            assert!(jump < 0.02, "ahead {ahead}: a step of {jump}");
+        }
     }
 }

@@ -300,21 +300,11 @@ impl PianoControl for Controller {
     }
 
     fn status(&self) -> Status {
-        let report = self.report.lock().unwrap();
-        Status {
-            rebuilding: self.shared.requested.load(Ordering::Relaxed) != self.shared.built.load(Ordering::Relaxed),
-            last_build: report.last_build,
-            voices: self.shared.voices.load(Ordering::Relaxed),
-            load: self.shared.load.swap(0, Ordering::Relaxed) as f32 / 1e4,
-            doubled_notes: self.shared.doubled.load(Ordering::Relaxed),
-            clipped: self.shared.clipped.swap(0, Ordering::Relaxed),
-            peak: self.shared.peak.swap(0, Ordering::Relaxed) as f32 / 1e4,
-            limiting_db: self.shared.limiting.swap(0, Ordering::Relaxed) as f32 / 100.0,
-            compression_db: self.shared.compressing.swap(0, Ordering::Relaxed) as f32 / 100.0,
-            short_term_lufs: lufs(&self.shared.short_term),
-            integrated_lufs: lufs(&self.shared.integrated),
-            error: self.error.clone().or_else(|| report.error.clone()),
-        }
+        self.read_status(true)
+    }
+
+    fn status_peek(&self) -> Status {
+        self.read_status(false)
     }
 
     fn midi(&mut self) -> Option<&mut MidiLearn> {
@@ -339,6 +329,28 @@ impl PianoControl for Controller {
     /// Through the keys' queue, in their order.
     fn hold_pedal(&mut self, cc: u8, down: bool) {
         let _ = self.notes.push(Event::Hold { cc, down });
+    }
+}
+
+/// The status, the counters and peaks taken (`take`) or only read.
+impl Controller {
+    fn read_status(&self, take_them: bool) -> Status {
+        let take = |a: &AtomicU32| if take_them { a.swap(0, Ordering::Relaxed) } else { a.load(Ordering::Relaxed) };
+        let report = self.report.lock().unwrap();
+        Status {
+            rebuilding: self.shared.requested.load(Ordering::Relaxed) != self.shared.built.load(Ordering::Relaxed),
+            last_build: report.last_build,
+            voices: self.shared.voices.load(Ordering::Relaxed),
+            load: take(&self.shared.load) as f32 / 1e4,
+            doubled_notes: self.shared.doubled.load(Ordering::Relaxed),
+            clipped: take(&self.shared.clipped),
+            peak: take(&self.shared.peak) as f32 / 1e4,
+            limiting_db: take(&self.shared.limiting) as f32 / 100.0,
+            compression_db: take(&self.shared.compressing) as f32 / 100.0,
+            short_term_lufs: lufs(&self.shared.short_term),
+            integrated_lufs: lufs(&self.shared.integrated),
+            error: self.error.clone().or_else(|| report.error.clone()),
+        }
     }
 }
 

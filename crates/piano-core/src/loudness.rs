@@ -11,11 +11,12 @@
 //! under the loudness of the blocks above −70, kept in a histogram of
 //! 0.01 LU bins: a block counts when its bin's centre passes the gate, so
 //! only blocks within 0.005 LU of the relative gate can be counted on the
-//! wrong side of it. After a reset the first block counts only once 400 ms
-//! have been measured wholly after it (the short-term loudness goes on
-//! with its history). A channel that comes back (one output per microphone
-//! again) starts its filters from rest. No allocation after
-//! [`Loudness::new`].
+//! wrong side of it. The integrated loudness has filters and steps of its
+//! own: a reset starts them from rest at that sample, so nothing measured
+//! before it counts, and the first block ends 400 ms after it (the
+//! short-term loudness goes on with its history). A channel that comes
+//! back (one output per microphone again) starts its filters from rest. No
+//! allocation after [`Loudness::new`].
 
 /// Up to this many channels are measured (the others are ignored).
 pub const MAX_CHANNELS: usize = crate::mics::MAX_MICS;
@@ -25,7 +26,7 @@ const STEP_S: f64 = 0.1;
 const SHORT: usize = 30;
 /// Gating block, in steps (400 ms).
 const BLOCK: usize = 4;
-/// Histogram of the gating blocks' loudness: from −70 LUFS, 0.1 LU bins.
+/// Histogram of the gating blocks' loudness: from −70 LUFS, 0.01 LU bins.
 const HIST_FLOOR: f64 = -70.0;
 const HIST_BIN: f64 = 0.01;
 const HIST_BINS: usize = 9000;
@@ -60,24 +61,88 @@ fn k_weighting(sr: f64) -> [Biquad; 2] {
     [shelf, high_pass]
 }
 
-pub struct Loudness {
-    filters: [Biquad; 2],
-    /// Per channel and filter, the direct form I state (x1, x2, y1, y2).
+/// The K-weighting's state and the 100 ms steps of one measure (the
+/// short-term one runs on, the integrated one starts from rest at each
+/// reset, its steps counted from there).
+struct Steps {
+    /// Per channel and filter, the direct form I state (x1, x2, y1, y2),
+    /// and the channels of the last block.
     state: [[[f64; 4]; 2]; MAX_CHANNELS],
-    step_len: usize,
+    channels: usize,
     /// Samples and summed squares of the step being filled.
     in_step: usize,
     acc: f64,
-    /// Steps measured wholly since the last reset (the one under way when
-    /// it came does not count), and the channels of the last block.
-    fresh: usize,
-    partial_before_reset: bool,
-    channels: usize,
     /// Mean squares of the last steps (ring), and how many were filled.
     steps: [f64; SHORT],
     next: usize,
     filled: usize,
-    /// Gating blocks: count and summed mean squares per 0.1 LU bin.
+}
+
+impl Steps {
+    fn new() -> Self {
+        Self { state: [[[0.0; 4]; 2]; MAX_CHANNELS], channels: 0, in_step: 0, acc: 0.0, steps: [0.0; SHORT], next: 0, filled: 0 }
+    }
+
+    /// From rest, no step measured.
+    fn clear(&mut self) {
+        *self = Self { channels: self.channels, ..Self::new() };
+    }
+
+    /// The channels of this block: those that come back start from rest.
+    fn channels(&mut self, n_ch: usize) {
+        if n_ch > self.channels {
+            for st in &mut self.state[self.channels..n_ch] {
+                *st = [[0.0; 4]; 2];
+            }
+        }
+        self.channels = n_ch;
+    }
+
+    /// Filters `channels[..][t..]` up to the step's end or the block's;
+    /// returns the samples taken and whether a step ended.
+    fn run(&mut self, filters: &[Biquad; 2], channels: &[&[f32]], t: usize, step_len: usize) -> (usize, bool) {
+        let len = channels.first().map_or(0, |c| c.len());
+        let run = (step_len - self.in_step).min(len - t);
+        for (c, ch) in channels[..self.channels].iter().enumerate() {
+            let st = &mut self.state[c];
+            let mut sum = 0.0;
+            for &x in &ch[t..t + run] {
+                let mut v = x as f64;
+                for (f, s) in filters.iter().zip(st.iter_mut()) {
+                    let y = f.b[0] * v + f.b[1] * s[0] + f.b[2] * s[1] - f.a[0] * s[2] - f.a[1] * s[3];
+                    *s = [v, s[0], y, s[2]];
+                    v = y;
+                }
+                sum += v * v;
+            }
+            self.acc += sum;
+        }
+        self.in_step += run;
+        if self.in_step < step_len {
+            return (run, false);
+        }
+        self.steps[self.next] = self.acc / step_len as f64;
+        self.next = (self.next + 1) % SHORT;
+        self.filled = (self.filled + 1).min(SHORT);
+        self.acc = 0.0;
+        self.in_step = 0;
+        (run, true)
+    }
+
+    /// Mean square of the last `k` steps (those not filled count as
+    /// silence).
+    fn mean(&self, k: usize) -> f64 {
+        (1..=k).map(|j| self.steps[(self.next + SHORT - j) % SHORT]).sum::<f64>() / k as f64
+    }
+}
+
+pub struct Loudness {
+    filters: [Biquad; 2],
+    step_len: usize,
+    /// The short-term measure (never reset) and the integrated one.
+    short: Steps,
+    long: Steps,
+    /// Gating blocks: count and summed mean squares per 0.01 LU bin.
     hist_n: Box<[u32; HIST_BINS]>,
     hist_power: Box<[f64; HIST_BINS]>,
     short_term: Option<f64>,
@@ -88,16 +153,9 @@ impl Loudness {
     pub fn new(sample_rate: f64) -> Self {
         Self {
             filters: k_weighting(sample_rate),
-            state: [[[0.0; 4]; 2]; MAX_CHANNELS],
             step_len: ((STEP_S * sample_rate).round() as usize).max(1),
-            in_step: 0,
-            acc: 0.0,
-            fresh: 0,
-            partial_before_reset: false,
-            channels: 0,
-            steps: [0.0; SHORT],
-            next: 0,
-            filled: 0,
+            short: Steps::new(),
+            long: Steps::new(),
             hist_n: Box::new([0; HIST_BINS]),
             hist_power: Box::new([0.0; HIST_BINS]),
             short_term: None,
@@ -108,60 +166,32 @@ impl Loudness {
     /// Measures a block: every channel the same length.
     pub fn process(&mut self, channels: &[&[f32]]) {
         let n_ch = channels.len().min(MAX_CHANNELS);
-        if n_ch > self.channels {
-            for st in &mut self.state[self.channels..n_ch] {
-                *st = [[0.0; 4]; 2];
-            }
-        }
-        self.channels = n_ch;
+        let channels = &channels[..n_ch];
         let len = channels.first().map_or(0, |c| c.len());
+        self.short.channels(n_ch);
+        self.long.channels(n_ch);
         let mut t = 0;
         while t < len {
-            let run = (self.step_len - self.in_step).min(len - t);
-            for (c, ch) in channels[..n_ch].iter().enumerate() {
-                let st = &mut self.state[c];
-                let mut sum = 0.0;
-                for &x in &ch[t..t + run] {
-                    let mut v = x as f64;
-                    for (f, s) in self.filters.iter().zip(st.iter_mut()) {
-                        let y = f.b[0] * v + f.b[1] * s[0] + f.b[2] * s[1] - f.a[0] * s[2] - f.a[1] * s[3];
-                        *s = [v, s[0], y, s[2]];
-                        v = y;
-                    }
-                    sum += v * v;
-                }
-                self.acc += sum;
-            }
-            self.in_step += run;
+            let (run, ended) = self.short.run(&self.filters, channels, t, self.step_len);
             t += run;
-            if self.in_step == self.step_len {
-                self.end_step();
+            if ended {
+                self.short_term = Some(lufs(self.short.mean(SHORT)));
             }
         }
-    }
-
-    fn end_step(&mut self) {
-        self.steps[self.next] = self.acc / self.step_len as f64;
-        self.next = (self.next + 1) % SHORT;
-        self.filled = (self.filled + 1).min(SHORT);
-        self.acc = 0.0;
-        self.in_step = 0;
-        if self.partial_before_reset {
-            self.partial_before_reset = false;
-        } else {
-            self.fresh = (self.fresh + 1).min(BLOCK);
-        }
-        // Short-term: the last 3 s (the steps not yet filled count as silence).
-        self.short_term = Some(lufs(self.steps.iter().sum::<f64>() / SHORT as f64));
-        if self.filled >= BLOCK && self.fresh >= BLOCK {
-            let block = (1..=BLOCK).map(|k| self.steps[(self.next + SHORT - k) % SHORT]).sum::<f64>() / BLOCK as f64;
-            let l = lufs(block);
-            if l > HIST_FLOOR {
-                let bin = (((l - HIST_FLOOR) / HIST_BIN) as usize).min(HIST_BINS - 1);
-                self.hist_n[bin] += 1;
-                self.hist_power[bin] += block;
+        let mut t = 0;
+        while t < len {
+            let (run, ended) = self.long.run(&self.filters, channels, t, self.step_len);
+            t += run;
+            if ended && self.long.filled >= BLOCK {
+                let block = self.long.mean(BLOCK);
+                let l = lufs(block);
+                if l > HIST_FLOOR {
+                    let bin = (((l - HIST_FLOOR) / HIST_BIN) as usize).min(HIST_BINS - 1);
+                    self.hist_n[bin] += 1;
+                    self.hist_power[bin] += block;
+                }
+                self.integrated = self.gated();
             }
-            self.integrated = self.gated();
         }
     }
 
@@ -190,13 +220,14 @@ impl Loudness {
         self.integrated
     }
 
-    /// Starts the integrated loudness again (the short-term goes on).
+    /// Starts the integrated loudness again from this sample: its filters
+    /// from rest, its steps and blocks counted from here (the short-term
+    /// goes on with its history).
     pub fn reset_integrated(&mut self) {
         self.hist_n.fill(0);
         self.hist_power.fill(0.0);
         self.integrated = None;
-        self.fresh = 0;
-        self.partial_before_reset = self.in_step > 0;
+        self.long.clear();
     }
 }
 
@@ -291,5 +322,39 @@ mod tests {
         m.process(&[&b, &b]);
         let i = m.integrated().unwrap();
         assert!((i + 14.8).abs() < 0.15, "{i}");
+    }
+
+    /// After a reset at a step's boundary, the K-weighting's ringing of a
+    /// 100 Hz tone does not count: a second of silence reads nothing
+    /// (review of #110, remark 5).
+    #[test]
+    fn a_reset_leaves_the_filters_ringing_behind() {
+        let sr = 48_000.0;
+        let mut m = Loudness::new(sr);
+        let tone = sine(sr, 100.0, -6.0, 2.0);
+        m.process(&[&tone, &tone]);
+        m.reset_integrated();
+        let rest = vec![0.0f32; 48_000];
+        m.process(&[&rest, &rest]);
+        assert_eq!(m.integrated(), None);
+    }
+
+    /// A reset 64 samples into a step: a 50 ms attack right after it reads
+    /// as a fresh meter reads it (review of #110, remark 5).
+    #[test]
+    fn a_reset_inside_a_step_measures_from_there() {
+        let sr = 48_000.0;
+        let mut attack = sine(sr, 1000.0, -12.0, 0.05);
+        attack.resize(48_000, 0.0);
+        let mut fresh = Loudness::new(sr);
+        fresh.process(&[&attack, &attack]);
+        let want = fresh.integrated().unwrap();
+        let mut m = Loudness::new(sr);
+        let before = vec![0.0f32; 4800 * 7 + 64];
+        m.process(&[&before, &before]);
+        m.reset_integrated();
+        m.process(&[&attack, &attack]);
+        let got = m.integrated().unwrap();
+        assert!((got - want).abs() < 1e-9, "{got} vs {want}");
     }
 }

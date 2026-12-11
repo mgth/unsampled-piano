@@ -123,6 +123,10 @@ impl PianoControl for PluginControl<'_> {
         self.ctl.status()
     }
 
+    fn status_peek(&self) -> Status {
+        self.ctl.status_peek()
+    }
+
     fn reset_loudness(&mut self) {
         self.ctl.reset_loudness()
     }

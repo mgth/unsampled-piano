@@ -20,7 +20,15 @@ pub trait PianoControl {
     fn end_edit(&mut self, path: &str);
     /// Replaces the whole model (preset load): a single rebuild.
     fn load(&mut self, model: PianoModel);
+    /// The status; the counters and peaks (clipping, peak, load, gain
+    /// reductions) are those since the last call, which takes them: one
+    /// reader shows them (the interface's status bar, the player's report).
     fn status(&self) -> Status;
+    /// The status without taking the counters and peaks from that reader:
+    /// for queries that only look (a rebuild under way, a build's time).
+    fn status_peek(&self) -> Status {
+        self.status()
+    }
     /// MIDI learn, when the host receives MIDI controllers.
     fn midi(&mut self) -> Option<&mut MidiLearn> {
         None

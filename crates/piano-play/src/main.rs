@@ -30,7 +30,7 @@ use cpal::traits::HostTrait;
 use piano_core::Event;
 use piano_control::Controller;
 use piano_params::midi::MidiMap;
-use piano_params::{PianoControl, Status};
+use piano_params::PianoControl;
 use player::Stats;
 use song::Song;
 use std::path::{Path, PathBuf};
@@ -206,7 +206,7 @@ fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let demo: Option<Box<dyn FnOnce(Queue) + Send>> = if args.demo { Some(Box::new(demo)) } else { None };
     let (audio, control) = Audio::start(settings, &args.name, args.gain_db, stats.clone(), model, map, Start { song, listen, demo })?;
     let sr = audio.sample_rate;
-    eprintln!("instrument built at {} Hz in {:.0} ms", audio.engine_rate, control.status().last_build.unwrap_or_default().as_secs_f64() * 1e3);
+    eprintln!("instrument built at {} Hz in {:.0} ms", audio.engine_rate, control.status_peek().last_build.unwrap_or_default().as_secs_f64() * 1e3);
     for (start, name, len) in &pieces {
         eprintln!("  {:>7}  {name} ({}:{:02})", clock_str(*start), (*len as u64) / 60, (*len as u64) % 60);
     }
@@ -358,10 +358,6 @@ impl Supervisor {
         let mut last_report = Instant::now();
         let mut was_rebuilding = false;
         let mut seen = String::new();
-        // Each status read takes the counters and peaks since the last one
-        // (clipping, peak, gain reductions): those of the 50 ms reads are
-        // gathered here until the report prints them.
-        let mut held = Status::default();
         loop {
             // Every 50 ms; the report every second.
             std::thread::sleep(Duration::from_millis(50));
@@ -387,8 +383,8 @@ impl Supervisor {
                     }
                 }
                 if report {
-                    let st = control.status();
-                    gather(&mut held, &st);
+                    // Only looks: the report takes the counters.
+                    let st = control.status_peek();
                     if was_rebuilding && !st.rebuilding {
                         match &st.error {
                             Some(e) => eprintln!("rebuild failed: {e}"),
@@ -411,10 +407,7 @@ impl Supervisor {
                 eprintln!("end of the files");
                 return;
             }
-            let mut status = self.control.lock().unwrap().status();
-            gather(&mut held, &status);
-            (status.clipped, status.peak, status.limiting_db, status.compression_db) = (held.clipped, held.peak, held.limiting_db, held.compression_db);
-            held = Status::default();
+            let status = self.control.lock().unwrap().status();
             if status.doubled_notes > 0 && self.doubled_told == 0 {
                 eprintln!("doubled MIDI notes: the keyboard reaches the piano twice (two channels or two connections); the doubles are ignored (--midi-channel to listen to one)");
             }
@@ -719,15 +712,6 @@ fn demo(mut tx: Queue) {
         let _ = tx.push(Event::Control { cc: 64, value: 0 });
         wait(1.0);
     }
-}
-
-/// Adds a status read's counters and peaks (those since the read before)
-/// to `held`.
-fn gather(held: &mut Status, st: &Status) {
-    held.clipped = held.clipped.saturating_add(st.clipped);
-    held.peak = held.peak.max(st.peak);
-    held.limiting_db = held.limiting_db.max(st.limiting_db);
-    held.compression_db = held.compression_db.max(st.compression_db);
 }
 
 #[cfg(test)]
