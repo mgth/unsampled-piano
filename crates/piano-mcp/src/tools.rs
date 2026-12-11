@@ -74,10 +74,10 @@ pub(crate) fn list<C: PianoControl>(server: &Server<C>) -> Vec<Json> {
             "name": "load_preset",
             "title": "Load a preset",
             "description": "Loads a preset into the playing instrument. An instrument preset (instruments/…) \
-                keeps the current listening set-up (microphones, lid, room); a listening preset \
-                (listening/…) changes only that set-up. A touch (touch/…) is laid over the sound the \
-                same way: every field the file holds is applied and the rest kept; the supplied touches \
-                hold only the velocity law. A preset elsewhere replaces everything. Give a \
+                keeps the current listening set-up (microphones, lid, room). A listening preset (listening/…) \
+                or a touch (touch/…) is laid over the sound: every field the file holds is applied and \
+                the rest kept; the supplied listening presets hold the microphones, lid and room, the \
+                supplied touches only the velocity law. A preset elsewhere replaces everything. Give a \
                 name from the preset folder or a file path; \"as\" overrides how it is applied.",
             "inputSchema": {
                 "type": "object",
@@ -346,6 +346,7 @@ struct Preset {
 /// `touch/*.toml` (laid over the sound, as a listening set-up is), else
 /// loose `*.toml` files (whole presets).
 fn discover(dir: &Path) -> Vec<Preset> {
+    let dir = &resolved(dir);
     let mut files = Vec::new();
     let roots = ["instruments", "listening"];
     if roots.iter().any(|r| dir.join(r).is_dir()) {
@@ -374,9 +375,18 @@ fn id(dir: &Path, path: &Path) -> String {
     rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
+/// A path as the working directory reads it (an empty one is the working
+/// directory): a relative path keeps the folders it sits in, so a file in
+/// `touch/` is read as a touch from inside that folder too.
+fn resolved(path: &Path) -> PathBuf {
+    let path = if path.as_os_str().is_empty() { Path::new(".") } else { path };
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// From the folder a file sits in: a listening set-up or a touch is laid
 /// over the sound ([`piano_host::is_overlay`]).
 fn kind_of(path: &Path) -> PresetKind {
+    let path = &resolved(path);
     if piano_host::is_overlay(path) {
         return PresetKind::Listening;
     }
@@ -459,5 +469,17 @@ mod tests {
         assert!(tree.contains(&("instruments/touch/alternative".into(), PresetKind::Listening)), "{tree:?}");
         assert!(tree.contains(&("instruments/Grand/a".into(), PresetKind::Instrument)), "{tree:?}");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Relative paths and an empty folder (the parent of a bare file name)
+    /// are read from the working directory.
+    #[test]
+    fn relative_paths_from_the_working_directory() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(resolved(Path::new("")), std::path::absolute(".").unwrap());
+        assert_eq!(resolved(Path::new("a.toml")), here.join("a.toml"));
+        let ids = |d: &Path| discover(d).into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(Path::new("")), ids(&here));
+        assert!(!ids(Path::new("")).is_empty(), "the crate folder holds Cargo.toml");
     }
 }
