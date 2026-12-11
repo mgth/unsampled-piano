@@ -377,10 +377,25 @@ fn id(dir: &Path, path: &Path) -> String {
 
 /// A path as the working directory reads it (an empty one is the working
 /// directory): a relative path keeps the folders it sits in, so a file in
-/// `touch/` is read as a touch from inside that folder too.
+/// `touch/` is read as a touch from inside that folder too. `..` is undone
+/// lexically, so a folder the path has left does not classify it.
 fn resolved(path: &Path) -> PathBuf {
+    use std::path::Component;
     let path = if path.as_os_str().is_empty() { Path::new(".") } else { path };
-    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// From the folder a file sits in: a listening set-up or a touch is laid
@@ -478,6 +493,11 @@ mod tests {
         let here = std::env::current_dir().unwrap();
         assert_eq!(resolved(Path::new("")), std::path::absolute(".").unwrap());
         assert_eq!(resolved(Path::new("a.toml")), here.join("a.toml"));
+        // A folder the path has left does not classify it.
+        assert_eq!(resolved(Path::new("/p/touch/../default.toml")), Path::new("/p/default.toml"));
+        assert_eq!(kind_of(Path::new("/p/touch/../default.toml")), PresetKind::Full);
+        assert_eq!(kind_of(Path::new("/p/listening/../instruments/../a.toml")), PresetKind::Full);
+        assert_eq!(kind_of(Path::new("/p/instruments/x/../../touch/./a.toml")), PresetKind::Listening);
         let ids = |d: &Path| discover(d).into_iter().map(|p| p.id).collect::<Vec<_>>();
         assert_eq!(ids(Path::new("")), ids(&here));
         assert!(!ids(Path::new("")).is_empty(), "the crate folder holds Cargo.toml");
