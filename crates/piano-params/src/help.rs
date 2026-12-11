@@ -63,7 +63,7 @@ const HELP: &[(&str, &str, &str)] = &[
          samples. At most 5 ms. A change while playing crossfades from the old delay to the new one \
          over 5 ms. The plugin reports the delay to its host when activated; a \
          change while playing reaches the host's compensation at the next activation. An offline \
-         export holds the delay at 5 ms whatever this setting, so it stays aligned (docs/limiter.md).",
+         export (CLAP) holds the delay at 5 ms whatever this setting, so it stays aligned (docs/limiter.md).",
     ),
     // The recording chain's compressor (piano_core::dynamics, docs/limiter.md).
     (

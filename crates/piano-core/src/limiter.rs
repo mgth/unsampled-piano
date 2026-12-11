@@ -35,7 +35,9 @@
 //! output is always delayed by D: the look-ahead (at most D) sets only the
 //! window, which runs on the levels D − L samples behind, and a change of
 //! it, or the limiter switched on or off, rebuilds the window without
-//! moving the output.
+//! moving the output. The settings then travel with the delayed sound: a
+//! change asked at an input sample applies D samples later, when that
+//! sample leaves, so in the compensated export it lands at its own frame.
 
 use crate::mics::MAX_MICS;
 
@@ -45,6 +47,9 @@ const RELEASE_S: f64 = 0.1;
 pub const MAX_LOOKAHEAD_S: f64 = 0.005;
 /// Crossfade (s) from one delay to another.
 const CROSSFADE_S: f64 = 0.005;
+/// Settings changes waiting for the delayed sound (fixed delay): beyond
+/// this many within D samples, the oldest applies early.
+const PENDING: usize = 64;
 
 pub struct Limiter {
     /// The gain as smoothed (falls along the box filter, released).
@@ -63,6 +68,13 @@ pub struct Limiter {
     want: usize,
     /// The output's delay held whatever the look-ahead (offline renders).
     fixed: Option<usize>,
+    /// With it, the settings last asked (ceiling, look-ahead) and those
+    /// waiting for their sample to leave: (time, ceiling, look-ahead), a
+    /// ring from `queue_head`, `queued` long.
+    asked: (f32, usize),
+    queue: [(u64, f32, usize); PENDING],
+    queue_head: usize,
+    queued: usize,
     /// Per sample, the gain's ramp back to 1 once switched off.
     unity_step: f32,
     /// Crossfade from the delay `from` (samples left of `fade`).
@@ -106,6 +118,10 @@ impl Limiter {
             ceiling: f32::INFINITY,
             want: 0,
             fixed: None,
+            asked: (f32::INFINITY, 0),
+            queue: [(0, f32::INFINITY, 0); PENDING],
+            queue_head: 0,
+            queued: 0,
             unity_step: 0.0,
             from: 0,
             fade_left: 0,
@@ -140,6 +156,11 @@ impl Limiter {
     /// lets it follow them again (None). Starts from silence.
     pub fn set_fixed_delay(&mut self, delay: Option<usize>) {
         self.fixed = delay.map(|d| d.min(self.cap - 1));
+        // The look-ahead never passes the fixed delay.
+        if let Some(d) = self.fixed {
+            self.want = self.want.min(d);
+            self.ahead = self.ahead.min(d);
+        }
         self.reset();
     }
 
@@ -181,19 +202,33 @@ impl Limiter {
             Some(c) if c.is_finite() && c > 0.0 => (c, ahead.min(self.fixed.unwrap_or(self.cap - 1))),
             _ => (f32::INFINITY, 0),
         };
-        if ceiling != self.ceiling {
-            // Switched off: back to unity over a crossfade's length.
-            if ceiling.is_infinite() {
-                self.unity_step = (1.0 - self.gain).max(0.0) / self.fade as f32;
+        match self.fixed {
+            // Applied when the next input sample leaves, D samples on.
+            Some(d) => {
+                if (ceiling, ahead) != self.asked {
+                    self.asked = (ceiling, ahead);
+                    if self.queued == PENDING {
+                        let (_, c, a) = self.queue[self.queue_head];
+                        self.queue_head = (self.queue_head + 1) % PENDING;
+                        self.queued -= 1;
+                        self.apply(c, a);
+                    }
+                    self.queue[(self.queue_head + self.queued) % PENDING] = (self.t + d as u64, ceiling, ahead);
+                    self.queued += 1;
+                }
             }
-            self.ceiling = ceiling;
-            self.rebuild();
+            None => self.apply(ceiling, ahead),
         }
-        self.want = ahead;
-        self.retarget();
         let len = out.first().map_or(0, |o| o.len());
         let mut lowest = 1.0f32;
         for i in 0..len {
+            while self.queued > 0 && self.queue[self.queue_head].0 <= self.t {
+                let (_, c, a) = self.queue[self.queue_head];
+                self.queue_head = (self.queue_head + 1) % PENDING;
+                self.queued -= 1;
+                self.apply(c, a);
+            }
+            let ceiling = self.ceiling;
             let peak = out[..n].iter().fold(0.0f32, |m, o| m.max(o[i].abs()));
             for (c, o) in out[..n].iter().enumerate() {
                 self.delay[c][self.pos] = o[i];
@@ -238,6 +273,20 @@ impl Limiter {
             }
         }
         lowest
+    }
+
+    /// Puts a ceiling (infinite: off) and a look-ahead in force.
+    fn apply(&mut self, ceiling: f32, ahead: usize) {
+        if ceiling != self.ceiling {
+            // Switched off: back to unity over a crossfade's length.
+            if ceiling.is_infinite() {
+                self.unity_step = (1.0 - self.gain).max(0.0) / self.fade as f32;
+            }
+            self.ceiling = ceiling;
+            self.rebuild();
+        }
+        self.want = ahead;
+        self.retarget();
     }
 
     /// Moves to the look-ahead asked for, unless a crossfade is under way
@@ -308,6 +357,8 @@ impl Limiter {
         self.gain = 1.0;
         self.fade_left = 0;
         self.ahead = self.want;
+        self.asked = (self.ceiling, self.want);
+        self.queued = 0;
         self.pos = 0;
         self.t = 0;
         self.rebuild();
@@ -604,5 +655,76 @@ mod tests {
         assert!((gain[3000] - 0.25).abs() < 1e-6, "{}", gain[3000]);
         let steepest = gain[first - 1..=3000].windows(2).map(|w| w[0] - w[1]).fold(0.0f32, f32::max);
         assert!(steepest <= 0.75 / (ahead + 1) as f32 + 1e-5, "{steepest}");
+    }
+
+    /// Under a fixed delay the settings travel with the delayed sound: with
+    /// no look-ahead, the compensated output (D samples on) is the one
+    /// without a fixed delay, sample for sample, through a switch on, a
+    /// ceiling change and a switch off at their frames (review of #110,
+    /// remark 30).
+    #[test]
+    fn under_a_fixed_delay_the_settings_land_at_their_frames() {
+        let sr = 48_000.0;
+        let tone = |k: usize| 0.9 * (2.0 * std::f32::consts::PI * 330.0 * k as f32 / sr as f32).sin();
+        let settings = |b: usize| match b {
+            0..32 => None,
+            32..47 => Some(0.5),
+            47..62 => Some(0.3),
+            _ => None,
+        };
+        let run = |fixed: Option<usize>| {
+            let mut lim = Limiter::new(sr);
+            lim.set_fixed_delay(fixed);
+            let mut out = Vec::new();
+            for b in 0..100 {
+                let mut l: Vec<f32> = (0..64).map(|i| tone(64 * b + i)).collect();
+                lim.process_channels(&mut [&mut l], settings(b), 0);
+                out.extend_from_slice(&l);
+            }
+            out
+        };
+        let plain = run(None);
+        let d = Limiter::new(sr).max_lookahead();
+        let fixed = run(Some(d));
+        assert_eq!(&fixed[d..], &plain[..plain.len() - d]);
+    }
+
+    /// Under a fixed delay a look-ahead change asked at a frame leaves the
+    /// samples before it as they were: a peak already passed keeps its
+    /// attack (review of #110, remark 30).
+    #[test]
+    fn under_a_fixed_delay_a_look_ahead_change_spares_what_came_before() {
+        let sr = 48_000.0;
+        let d = Limiter::new(sr).max_lookahead();
+        let mut x = vec![0.1f32; 64 * 80];
+        x[64 * 40 - 50] = 4.0;
+        let run = |change: bool| {
+            let mut lim = Limiter::new(sr);
+            lim.set_fixed_delay(Some(d));
+            let mut out = x.clone();
+            for (b, c) in out.chunks_mut(64).enumerate() {
+                let ahead = if change && b >= 40 { 200 } else { 0 };
+                lim.process_channels(&mut [c], Some(1.0), ahead);
+            }
+            out
+        };
+        let (same, changed) = (run(false), run(true));
+        // Compensated, everything before frame 64·40 is untouched.
+        assert_eq!(&changed[..64 * 40 + d], &same[..64 * 40 + d]);
+        assert_ne!(&changed[64 * 40 + d..], &same[64 * 40 + d..]);
+    }
+
+    /// A fixed delay shorter than the look-ahead in force clamps it
+    /// (review of #110, remark 31).
+    #[test]
+    fn a_shorter_fixed_delay_clamps_the_look_ahead() {
+        let mut lim = Limiter::new(48_000.0);
+        let mut x = vec![0.5f32; 256];
+        lim.process_channels(&mut [&mut x], Some(1.0), 96);
+        lim.set_fixed_delay(Some(48));
+        let mut x = vec![2.0f32; 256];
+        lim.process_channels(&mut [&mut x], Some(1.0), 96);
+        assert_eq!(lim.latency(), 48);
+        assert!(x.iter().all(|v| v.abs() <= 1.0 + 1e-6));
     }
 }

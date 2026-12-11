@@ -151,7 +151,12 @@ impl Plugin for Piano {
         // host's compensation following at the next activation. Rendering
         // offline, the delay is held at the longest look-ahead whatever
         // the settings and their automation, so the export stays aligned.
-        slot.hold_latency(buffer_config.process_mode == ProcessMode::Offline);
+        // CLAP only: nice-plug 0.4.2's VST3 wrapper hands the previous
+        // process mode to the activation (setupProcessing stores the mode
+        // it is leaving), which would delay live playing by 5 ms after an
+        // export; VST3 reports the settings' delay in every mode.
+        let offline = buffer_config.process_mode == ProcessMode::Offline && context.plugin_api() == PluginApi::Clap;
+        slot.hold_latency(offline);
         context.set_latency_samples(slot.latency_for(&model) as u32);
         self.slot = Some(slot);
         if self.supervisor.is_none() {
@@ -255,11 +260,11 @@ mod tests {
     use std::cell::Cell;
 
     /// The host's side of an activation: the latency reported.
-    struct Host(Cell<Option<u32>>);
+    struct Host(Cell<Option<u32>>, PluginApi);
 
     impl ActivateContext<Piano> for Host {
         fn plugin_api(&self) -> PluginApi {
-            PluginApi::Clap
+            self.1
         }
         fn execute(&self, _task: ()) {}
         fn set_latency_samples(&self, samples: u32) {
@@ -279,12 +284,13 @@ mod tests {
     #[test]
     fn activation_reports_the_configured_look_ahead() {
         let mut piano = Piano::default();
-        let report_in = |piano: &mut Piano, process_mode| {
-            let mut host = Host(Cell::new(None));
+        let report_api = |piano: &mut Piano, process_mode, api| {
+            let mut host = Host(Cell::new(None), api);
             let config = BufferConfig { sample_rate: 48_000.0, min_buffer_size: None, max_buffer_size: 512, process_mode };
             assert!(piano.activate(&Piano::AUDIO_IO_LAYOUTS[0], &config, &mut host));
             host.0.get()
         };
+        let report_in = |piano: &mut Piano, process_mode| report_api(piano, process_mode, PluginApi::Clap);
         let report = |piano: &mut Piano| report_in(piano, ProcessMode::Realtime);
         assert_eq!(report(&mut piano), Some(0));
         lookahead(&piano, 2.0);
@@ -299,5 +305,8 @@ mod tests {
         lookahead(&piano, 0.0);
         assert_eq!(report_in(&mut piano, ProcessMode::Offline), Some(240));
         assert_eq!(report(&mut piano), Some(0));
+        // VST3: the settings' delay in every mode (its wrapper's mode is
+        // the previous one: remark 29).
+        assert_eq!(report_api(&mut piano, ProcessMode::Offline, PluginApi::Vst3), Some(0));
     }
 }
