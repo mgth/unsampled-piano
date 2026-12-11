@@ -106,7 +106,7 @@ pub(crate) fn recordings(source: &Source, cache: &Mutex<Cache>, threads: usize) 
 fn model_notes(spec: &ModelSpec, threads: usize, released: &[(u8, u8)]) -> Results {
     let keys: Vec<u8> = (LOW..=HIGH).collect();
     let layers: Vec<u8> = LAYERS.iter().map(|l| l.0).collect();
-    render_notes(&Renderer::new(spec), &keys, &layers, released, threads)
+    render_notes(&Renderer::new(&spec.model, spec.quality), &keys, &layers, released, threads)
 }
 
 /// The notes of `keys` at `layers` of a renderer's model, rendered and

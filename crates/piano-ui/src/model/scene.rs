@@ -1292,7 +1292,7 @@ pub fn key_across(model: &PianoModel, sb: &SoundboardParams, m: u8) -> f64 {
         return c8 + (span - all) / (108 - lo_key) as f64 * (108 - m) as f64 + gaps(m).min(all);
     }
     let lowest = c8 + span + sb.section_gap(lo_key);
-    let s = model.note(21).strike_pos;
+    let s = model.note(21).strike_hung;
     let a0 = (1.0 - s) * (case_sides(sb).1 - AGRAFFE_EDGE) + s * sb.bridge_point(21).1;
     let bass = ((a0 - lowest) / (lo_key - 21) as f64).clamp(0.5 * pitch, pitch);
     lowest + bass * (lo_key - m) as f64
@@ -1469,7 +1469,7 @@ pub fn hammers(model: &PianoModel, sb: &SoundboardParams) -> Hammers {
 
 fn hammers_of(model: &PianoModel, sb: &SoundboardParams) -> Hammers {
     let ag = agraffe_x(model);
-    let x = (21..=108u8).map(|m| ag + model.note(m).strike_pos * (sb.bridge_point(m).0 - ag)).fold(f64::MIN, f64::max);
+    let x = (21..=108u8).map(|m| ag + model.note(m).strike_hung * (sb.bridge_point(m).0 - ag)).fold(f64::MIN, f64::max);
     if sb.vertical {
         return Hammers { x, slope: 0.0, mid: sb.b / 2.0 };
     }
@@ -1480,7 +1480,7 @@ fn hammers_of(model: &PianoModel, sb: &SoundboardParams) -> Hammers {
             let n = model.note(m);
             let (bx, by) = sb.bridge_point(m);
             let hy = key_across(model, sb, m);
-            let (back, dy) = ((1.0 - n.strike_pos) * n.length, by - hy);
+            let (back, dy) = ((1.0 - n.strike_hung) * n.length, by - hy);
             (hy, bx - (back * back - dy * dy).max(0.0).sqrt())
         })
         .collect();
@@ -1552,7 +1552,9 @@ pub fn string_ends(model: &PianoModel, sb: &SoundboardParams, hx: f64, m: u8) ->
     let z = STRING_Z + if m < sb.main_bridge_from { BASS_RISE } else { 0.0 };
     let (bx, by) = sb.bridge_point(m);
     let n = model.note(m);
-    let s = n.strike_pos;
+    // (Where the hammers hang: a hammer the technician moved on its shank
+    // strikes off the line, its string stays where it is.)
+    let s = n.strike_hung;
     let hy = key_across(model, sb, m);
     // (`hx` is the hammers' line at its middle: the key's own place on it.)
     let line = hammers(model, sb);
@@ -1632,7 +1634,7 @@ pub fn tuning_pins(model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds
         if m < sb.main_bridge_from {
             return None;
         }
-        let starts = |k: u8| k == sb.main_bridge_from || sb.section_gap(k) > 0.0 || (model.frame.capo_bar && k == model.frame.capo_from);
+        let starts = |k: u8| k == sb.main_bridge_from || sb.section_gap(k) > 0.0 || (model.frame.capo_bar && k == model.frame.capo_lowest());
         let first = (21..=m).rev().find(|&k| starts(k)).unwrap_or(21);
         let last = (m + 1..=108).find(|&k| starts(k)).map_or(108, |k| k - 1);
         Some((first..=last).map(|k| ends[(k - 21) as usize].0 .0 - first_gap(k)).fold(f64::MIN, f64::max))
@@ -3026,10 +3028,10 @@ mod tests {
             // (Struck at the engine's distance from the agraffe, whatever
             // the string's length as drawn.)
             let n = m.note(k);
-            let s = drawn_share(&m, &sb, ((ax, ay), (bx, by), 0.0), k, n.strike_pos);
+            let s = drawn_share(&m, &sb, ((ax, ay), (bx, by), 0.0), k, n.strike_hung);
             assert!((ax + s * (bx - ax) - hx).abs() < 1e-9, "key {k} struck off the line");
             assert!((ay + s * (by - ay) - key_across(&m, &sb, k)).abs() < 1e-9, "key {k} struck off its key");
-            assert!(((hx - ax).hypot(key_across(&m, &sb, k) - ay) - n.strike_pos * n.length).abs() < 1e-9, "key {k}'s agraffe");
+            assert!(((hx - ax).hypot(key_across(&m, &sb, k) - ay) - n.strike_hung * n.length).abs() < 1e-9, "key {k}'s agraffe");
             assert!(ax < hx, "key {k}'s agraffe at {ax}");
         }
         // The hammers in front of the board; the bass's agraffe in front,
@@ -3412,6 +3414,58 @@ mod tests {
         // World y is plate x on a grand.
         let sb = m.soundboard.unwrap().resolved();
         assert!((front as f64) > hammer_x(&m, &sb) + 0.01, "heads from {front}");
+    }
+
+    #[test]
+    fn the_struts_clear_the_dampers_lifted() {
+        // Every damper up: no part of the plate over the strings comes
+        // down into a damper's head, on the default grand, on a built
+        // board and on the Concert grand (whose struts run beside the bass
+        // dampers, at the bar's height over the bass strings), and on the
+        // default grand with a capo bar set from G#2, which counts as from C4.
+        let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
+        let mut early = PianoModel::default();
+        early.frame.capo_bar = true;
+        early.frame.capo_from = 44;
+        for (i, m) in [PianoModel::default(), built(), piano_host::load_preset(&preset).unwrap(), early].into_iter().enumerate() {
+            let mut obs = Observation::default();
+            for k in obs.keys.iter_mut() {
+                k.damper = 0.0;
+            }
+            let levels = [0.0f32; 128];
+            let live = Live { obs: &obs, keys: &levels, board: None, time: 0.0 };
+            let s = build(&m, Some(&live), &Options { lid: false, case: false, mics: false, ..options() });
+            let heads = [rgba(DAMPER_FELT, 1.0), rgba(DAMPER_WOOD, 1.0)];
+            let iron = rgba(IRON, 1.0);
+            let head: Vec<[f32; 3]> = s.tris.iter().filter(|v| heads.contains(&v.color)).map(|v| v.pos).collect();
+            // The plate's pieces over the strings (not the plate under
+            // the hitch pins, nor the agraffes).
+            let plate: Vec<[[f32; 3]; 3]> = s.tris.chunks(3).filter(|t| t.iter().all(|v| v.color == iron && v.pos[2] > 0.04)).map(|t| [t[0].pos, t[1].pos, t[2].pos]).collect();
+            let mut worst = (0.0f32, [0.0f32; 3]);
+            for p in &head {
+                for t in &plate {
+                    let (lo, hi) = t.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), v| ([lo[0].min(v[0]), lo[1].min(v[1])], [hi[0].max(v[0]), hi[1].max(v[1])]));
+                    if p[0] < lo[0] || p[0] > hi[0] || p[1] < lo[1] || p[1] > hi[1] {
+                        continue;
+                    }
+                    let d = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+                    if d.abs() < 1e-12 {
+                        continue;
+                    }
+                    let b1 = ((p[0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (p[1] - t[0][1])) / d;
+                    let b2 = ((t[1][0] - t[0][0]) * (p[1] - t[0][1]) - (p[0] - t[0][0]) * (t[1][1] - t[0][1])) / d;
+                    if b1 < 0.0 || b2 < 0.0 || b1 + b2 > 1.0 {
+                        continue;
+                    }
+                    // The plate's surface there, under the head's point.
+                    let z = t[0][2] + b1 * (t[1][2] - t[0][2]) + b2 * (t[2][2] - t[0][2]);
+                    if z < p[2] && p[2] - z < 0.04 && p[2] - z > worst.0 {
+                        worst = (p[2] - z, *p);
+                    }
+                }
+            }
+            assert!(worst.0 == 0.0, "piano {i}: a damper's head {:.1} mm into the plate at {:?}", worst.0 * 1e3, worst.1);
+        }
     }
 
     /// The default grand on a built board (the D's structure).

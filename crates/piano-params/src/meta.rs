@@ -225,17 +225,20 @@ const CURATED: &[(&str, &str, &str, f64, f64, bool)] = &[
     // The sections' lowest keys are MIDI notes kept as floats (pairs with
     // their gaps): 22–108 start a section, anything lower is none.
     ("soundboard.string_sections[0][0]", "2nd section's lowest key (below 22: none)", "", 0.0, 108.0, false),
-    ("soundboard.string_sections[0][1]", "Gap below the 2nd section", "m", 0.0, 0.03, false),
+    ("soundboard.string_sections[0][1]", "Gap below the 2nd section", "m", 0.0, 0.05, false),
     ("soundboard.string_sections[1][0]", "3rd section's lowest key (below 22: none)", "", 0.0, 108.0, false),
-    ("soundboard.string_sections[1][1]", "Gap below the 3rd section", "m", 0.0, 0.03, false),
+    ("soundboard.string_sections[1][1]", "Gap below the 3rd section", "m", 0.0, 0.05, false),
     ("soundboard.string_sections[2][0]", "4th section's lowest key (below 22: none)", "", 0.0, 108.0, false),
-    ("soundboard.string_sections[2][1]", "Gap below the 4th section", "m", 0.0, 0.03, false),
+    ("soundboard.string_sections[2][1]", "Gap below the 4th section", "m", 0.0, 0.05, false),
     ("soundboard.string_sections[3][0]", "5th section's lowest key (below 22: none)", "", 0.0, 108.0, false),
-    ("soundboard.string_sections[3][1]", "Gap below the 5th section", "m", 0.0, 0.03, false),
+    ("soundboard.string_sections[3][1]", "Gap below the 5th section", "m", 0.0, 0.05, false),
     ("soundboard.lid_angle", "Lid angle (0: shut)", "°", 0.0, 60.0, false),
     ("soundboard.lid_removed", "Lid removed", "", 0.0, 1.0, false),
     ("frame.capo_bar", "Capo bar in the treble", "", 0.0, 1.0, false),
-    ("frame.capo_from", "Lowest key under the capo bar", "", 21.0, 108.0, false),
+    // (A capo bar covers the treble: from C5 or so up on real grands, D5 on
+    // a D; C4 leaves a margin, a bar over the bass or tenor is no piano:
+    // piano_core::structure::CAPO_LOWEST, which the model holds to.)
+    ("frame.capo_from", "Lowest key under the capo bar", "", 60.0, 108.0, false),
     ("sympathetic.rear", "Rear duplex sounds", "", 0.0, 1.0, false),
     ("sympathetic.rear_from", "Lowest key with a bare rear length", "", 21.0, 108.0, false),
     ("sympathetic.rear_loss", "Rear duplex decay", "1/s", 0.0, 60.0, false),
@@ -397,6 +400,20 @@ mod tests {
             let d = p.default.as_f64();
             assert!(c.3 <= d && d <= c.4, "{}: default {d} outside [{}, {}]", c.0, c.3, c.4);
         }
+    }
+
+    /// A capo bar set to start below C4, by an edit, an old mapping or a
+    /// preset, reads back from C4, the key the model uses; above, as set.
+    #[test]
+    fn the_capo_bar_starts_from_c4() {
+        let m = piano_core::params::PianoModel::default();
+        for (set, read) in [(44.0, 60.0), (21.0, 60.0), (74.0, 74.0)] {
+            let m = crate::set(&m, "frame.capo_from", crate::Value::Float(set)).unwrap();
+            assert_eq!(crate::get(&m, "frame.capo_from").map(|v| v.as_f64()), Some(read));
+            assert_eq!(m.frame.capo_lowest() as f64, read);
+        }
+        let reg = crate::Registry::new();
+        assert_eq!(reg.get("frame.capo_from").unwrap().meta.min, piano_core::structure::CAPO_LOWEST as f64);
     }
 
     /// The sections' lowest keys can be set over the keyboard with the

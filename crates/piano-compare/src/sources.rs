@@ -5,9 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const LAYERS: [(u8, &str, u8); 3] = [(4, "pp", 45), (8, "mf", 56), (13, "ff", 100)];
-pub const LOW: u8 = 21;
-pub const HIGH: u8 = 108;
+pub use piano_technician::render::{HIGH, LAYERS, LOW};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {

@@ -3619,6 +3619,8 @@ dependencies = [
  "piano-core",
  "piano-host",
  "piano-params",
+ "piano-technician",
+ "realfft",
  "serde",
  "serde_json",
  "toml",
@@ -3738,6 +3740,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "piano-technician"
+version = "0.2.1"
+dependencies = [
+ "libc",
+ "piano-analysis",
+ "piano-core",
+ "piano-host",
+ "piano-params",
+]
+
+[[package]]
 name = "piano-ui"
 version = "0.2.1"
 dependencies = [
@@ -3748,6 +3761,7 @@ dependencies = [
  "piano-core",
  "piano-host",
  "piano-params",
+ "piano-technician",
 ]
 
 [[package]]

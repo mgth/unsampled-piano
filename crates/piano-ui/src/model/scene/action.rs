@@ -505,6 +505,11 @@ struct Hammer {
     rest: f64,
     blow: f64,
     checked: f64,
+    /// A head the technician moved on its shank: off the shank's line
+    /// across (world x) and along the shank (an upright's, up), so that
+    /// its crown meets the strings where the engine strikes them.
+    side: f64,
+    along: f64,
 }
 
 impl Geo {
@@ -557,6 +562,8 @@ impl Geo {
             rest: at(REST_CROWN),
             blow: dz.atan2(dy) - phi,
             checked: at(z - CHECKED),
+            side: 0.0,
+            along: 0.0,
         }
     }
 
@@ -726,10 +733,38 @@ fn f32s(p: [f64; 3]) -> V3 {
 
 fn hammer(c: &Ctx, g: &Geo, m: u8) -> Hammer {
     // Where it strikes its strings, which may slope up to their bridge.
-    let z = string_z(c.sb, c.ends[(m - 21) as usize], m, drawn_share(c.model, c.sb, c.ends[(m - 21) as usize], m, c.model.note(m).strike_pos));
-    let mass = c.model.note(m).hammer.mass_kg;
+    let n = c.model.note(m);
+    let ends = c.ends[(m - 21) as usize];
+    let z = |t: f64| string_z(c.sb, ends, m, drawn_share(c.model, c.sb, ends, m, t));
+    let mass = n.hammer.mass_kg;
     let size = ((mass - 0.0054) / (0.011 - 0.0054)).clamp(0.0, 1.0);
-    Geo::hammer_at(g.pivot, g.yh, z, size, c.pitch(m))
+    // As the hammers hang: its crown on the strings at the hammers' line.
+    let mut h = Geo::hammer_at(g.pivot, g.yh, z(n.strike_hung), size, c.pitch(m));
+    // A hammer the technician moved: its head slid along its shank (and
+    // off its line across, where the string slants) until its crown meets
+    // the drawn string where the engine strikes it. The head, the rest rail,
+    // the backcheck and the rest of the action stay as hung; only the angle
+    // the shank meets the strings at changes.
+    let (dx, dy) = moved(c, m);
+    if dx != 0.0 || dy != 0.0 {
+        let (cy, cz) = (g.yh + dx - g.pivot.0, z(n.strike_pos) - g.pivot.1);
+        let reach = cy.hypot(cz);
+        let l = (reach * reach - h.h * h.h).max(0.0).sqrt();
+        h.along = l - SHANK_L;
+        h.blow = cz.atan2(cy) - h.h.atan2(l);
+        h.side = -dy;
+    }
+    h
+}
+
+/// How far key `m`'s strike point lies from where its hammers hang, on its
+/// string as drawn (plate x, y): the technician's move of its hammer.
+fn moved(c: &Ctx, m: u8) -> (f64, f64) {
+    let n = c.model.note(m);
+    let ends = c.ends[(m - 21) as usize];
+    let ((ax, ay), (bx, by), _) = ends;
+    let t = drawn_share(c.model, c.sb, ends, m, n.strike_pos) - drawn_share(c.model, c.sb, ends, m, n.strike_hung);
+    (t * (bx - ax), t * (by - ay))
 }
 
 /// The angle key `m`'s hammer head is bored at: its strings' direction as
@@ -1021,23 +1056,63 @@ impl Upright {
     /// upright) at rest, on them and checked. The soft pedal moves the
     /// rest rail half way to the strings if the model has a half blow.
     fn hammer(&self, c: &Ctx, m: u8) -> Hammer {
-        let sy = -string_z(c.sb, c.ends[(m - 21) as usize], m, drawn_share(c.model, c.sb, c.ends[(m - 21) as usize], m, c.model.note(m).strike_pos));
-        let mass = c.model.note(m).hammer.mass_kg;
+        let n = c.model.note(m);
+        let ends = c.ends[(m - 21) as usize];
+        let ((ax, _), (bx, _), _) = ends;
+        let mass = n.hammer.mass_kg;
         let size = ((mass - 0.0054) / (0.011 - 0.0054)).clamp(0.0, 1.0);
-        let (r, phi) = (U_SHANK_L.hypot(U_CROWN), U_CROWN.atan2(U_SHANK_L));
-        let at = |y: f64| ((y - self.pivot.0) / r).clamp(-1.0, 1.0).asin() - phi;
+        // Where the strings are struck at `t` of their length (along, up):
+        // their plane, and the height of that point of the drawn string
+        // (plate x runs down; the action's strike height is the hammers'
+        // line's at its middle).
+        let (p0, p1) = self.pivot;
+        let strike = p1 + U_SHANK_L;
+        let contact = |t: f64| {
+            let s = drawn_share(c.model, c.sb, ends, m, t);
+            (-string_z(c.sb, ends, m, s), strike - (ax + s * (bx - ax) - c.hx))
+        };
+        // The head's place along its shank and the shank's lean that put
+        // the crown on a point.
+        let solve = |(y, z): (f64, f64)| {
+            let (dy, dz) = (y - p0, z - p1);
+            let reach = dy.hypot(dz);
+            let l = (reach * reach - U_CROWN * U_CROWN).max(0.0).sqrt();
+            (l, dy.atan2(dz) - U_CROWN.atan2(l))
+        };
+        // As the hammers hang: the crown on the strings where they are
+        // struck at the hammers' line; at rest and checked, the shank leans
+        // so that the crown stands off their plane.
+        let hung = contact(n.strike_hung);
+        let (l0, blow) = solve(hung);
+        let (r, phi) = (l0.hypot(U_CROWN), U_CROWN.atan2(l0));
+        let at = |y: f64| ((y - p0) / r).clamp(-1.0, 1.0).asin() - phi;
         let soft = if c.model.half_blow > 0.0 { 0.5 * c.obs.map_or(0.0, |o| o.soft as f64) } else { 0.0 };
         let w = 0.0085 + 0.003 * size;
-        Hammer {
+        let mut h = Hammer {
             h: U_CROWN,
             d: 0.017 + 0.012 * size,
             w: w.min(c.pitch(m) - 0.0035),
             felt: 0.006 + 0.014 * size,
             wood: 0.0052 + 0.0012 * size,
-            rest: at(sy - U_BLOW * (1.0 - soft)),
-            blow: at(sy),
-            checked: at(sy - U_CHECKED),
+            rest: at(hung.0 - U_BLOW * (1.0 - soft)),
+            blow,
+            checked: at(hung.0 - U_CHECKED),
+            side: 0.0,
+            along: l0 - U_SHANK_L,
+        };
+        // A hammer the technician moved: its head slid along its shank (and
+        // across, where the string slants) until its crown meets the drawn
+        // string where the engine strikes it (lower, further from the
+        // agraffe). The butt, the rest rail and the rest of the action stay
+        // as hung.
+        let (dx, dy) = moved(c, m);
+        if dx != 0.0 || dy != 0.0 {
+            let (l, blow) = solve(contact(n.strike_pos));
+            h.along = l - U_SHANK_L;
+            h.blow = blow;
+            h.side = -dy;
         }
+        h
     }
 
     /// Where a shank at `lean` passes the height `z`, along.
@@ -1086,13 +1161,13 @@ fn upright(b: &mut Builder, c: &Ctx, u: &Upright, m: u8, dip: f64, balance: (f64
     };
     let (py, pz) = u.pivot;
     let mark = b.mark();
-    b.rod(f32s([cx, py, pz]), f32s([cx, py, pz + U_SHANK_L + 0.002]), (SHANK_R * 0.88, SHANK_R), c.pick(Part::Shank, SHANK_WOOD));
+    b.rod(f32s([cx, py, pz]), f32s([cx, py, pz + U_SHANK_L + h.along + 0.002]), (SHANK_R * 0.88, SHANK_R), c.pick(Part::Shank, SHANK_WOOD));
     b.block((py - 0.013, py + 0.011), (pz - 0.009, pz + 0.02), cx, 0.0105, ACTION_WOOD);
     b.block((jy - 0.005, jy + 0.005), (pz - 0.011, pz - 0.009), cx, 0.0105, BUCKSKIN);
     // The catcher in front, over the wippen.
     b.rod(f32s([cx, py - 0.012, pz + 0.008]), f32s([cx, py - 0.032, pz - 0.002]), (WIRE_R * 1.5, WIRE_R * 1.5), STEEL);
     b.block((py - 0.04, py - 0.03), (pz - 0.008, pz + 0.004), cx, 0.008, LEATHER);
-    head(b, c, m, &h, cx, 0.0, &|(a, z)| (py + z, pz + U_SHANK_L + a), true);
+    head(b, c, m, &h, cx + h.side, 0.0, &|(a, z)| (py + z, pz + U_SHANK_L + h.along + a), true);
     b.turn(mark, u.pivot, -lean, 0.0);
     b.block((py + 0.002, py + 0.012), (u.rail.0, pz + 0.003), cx, 0.008, ACTION_WOOD);
 
@@ -1208,7 +1283,7 @@ fn action(b: &mut Builder, c: &Ctx, g: &Geo, m: u8, h: &Hammer, shift: f64, dip:
     };
     let mark = b.mark();
     let (py, pz) = g.pivot;
-    let hy = py + SHANK_L;
+    let hy = py + SHANK_L + h.along;
     b.rod(f32s([cx, py - 0.006, pz]), f32s([cx, hy + h.wood + 0.0004, pz]), (SHANK_R, SHANK_R * 0.88), c.pick(Part::Shank, SHANK_WOOD));
     let kz = pz - SHANK_R as f64 - 0.85 * KNUCKLE_R as f64;
     b.rod_x(cx - 0.006, cx + 0.006, py + KNUCKLE_AT, kz, KNUCKLE_R as f64, BUCKSKIN);
@@ -1216,8 +1291,8 @@ fn action(b: &mut Builder, c: &Ctx, g: &Geo, m: u8, h: &Hammer, shift: f64, dip:
     // bass's and the tenor's at an angle, the treble's straight), on a
     // shank square to the keyboard.
     let bored = b.mark();
-    head(b, c, m, h, cx, TAIL, &|(a, z)| (hy + a, pz + z), false);
-    b.spin(bored, (cx, hy), bore(c, m));
+    head(b, c, m, h, cx + h.side, TAIL, &|(a, z)| (hy + a, pz + z), false);
+    b.spin(bored, (cx + h.side, hy), bore(c, m));
     b.turn(mark, g.pivot, angle, shift);
     // Its flange on the rail in front of the pivot.
     b.block((py - 0.01, py + 0.004), (pz - 0.006, pz + 0.006), cx + shift, 0.009, ACTION_WOOD);
@@ -1250,7 +1325,7 @@ fn action(b: &mut Builder, c: &Ctx, g: &Geo, m: u8, h: &Hammer, shift: f64, dip:
     // The strings' height there (they may slope up to their bridge).
     let z = {
         let n = c.model.note(m);
-        string_z(c.sb, c.ends[(m - 21) as usize], m, drawn_share(c.model, c.sb, c.ends[(m - 21) as usize], m, c.model.damper.place_of(m, n.strike_pos, n.length)))
+        string_z(c.sb, c.ends[(m - 21) as usize], m, drawn_share(c.model, c.sb, c.ends[(m - 21) as usize], m, c.model.damper.place_of(m, n.strike_hung, n.length)))
     };
     let place = b.place;
     let corner = |a: f64, s: f64, h: f64| place.at(px + ux * a - uy * s, py + uy * a + ux * s, z + lift + h);
@@ -1287,7 +1362,23 @@ const DAMPER_WIRE_MIN: f64 = 0.053;
 pub(super) fn damper_at(model: &PianoModel, ends: StringEnds, m: u8) -> (f64, f64) {
     let n = model.note(m);
     let sb = model.soundboard.map(|s| s.resolved()).unwrap_or_default();
-    damper_point(ends, drawn_share(model, &sb, ends, m, model.damper.place_of(m, n.strike_pos, n.length)))
+    damper_point(ends, drawn_share(model, &sb, ends, m, model.damper.place_of(m, n.strike_hung, n.length)))
+}
+
+/// Key `m`'s damper head on a grand with its strings' `ends`: where it
+/// rests (plate x, y), its half-width across its strings and half-length
+/// along them, and its top lifted (the pedal down); `None` without a
+/// damper.
+pub(super) fn damper_extent(model: &PianoModel, sb: &SoundboardParams, ends: StringEnds, m: u8) -> Option<((f64, f64), f64, f64, f64)> {
+    if m > model.damper.highest_note {
+        return None;
+    }
+    let n = model.note(m);
+    let r = (n.mu / (STEEL_DENSITY * std::f64::consts::PI)).sqrt();
+    let (_, half) = felt_section(n.strings, unison_gap(model, m), r, m >= FLAT_DAMPERS_FROM);
+    let z = string_z(sb, ends, m, drawn_share(model, sb, ends, m, model.damper.place_of(m, n.strike_pos, n.length)));
+    let top = z + DAMPER_LIFT + DAMPER_FELT_TOP + DAMPER_CLOTH + DAMPER_CROWN;
+    Some((damper_at(model, ends, m), half, model.damper.pad(m) / 2.0, top))
 }
 
 /// A grand's key `m`'s damper wire along (world y): under its head.
@@ -1681,6 +1772,80 @@ mod tests {
                     assert!(least < 5e-5, "{name} key {least} short of its felt");
                 }
             });
+        }
+    }
+
+    /// A hammer the technician moved strikes where the engine does, on the
+    /// string as drawn: its crown, turned onto the strings, lies as far from
+    /// the hung one's as the strike point from the hammers' line (deeper and
+    /// across on a grand, whose bass strings slant; lower on an upright).
+    /// The head and the action stay as hung: rest, check, the head's height.
+    #[test]
+    fn a_moved_hammer_meets_its_string_where_the_engine_strikes() {
+        for vertical in [false, true] {
+            let mut hung = PianoModel::default();
+            hung.soundboard.as_mut().unwrap().vertical = vertical;
+            let mut model = hung;
+            for m in [21u8, 85] {
+                model.technician.strike.set(m, 2.0);
+            }
+            let sb = model.soundboard.map(|s| s.resolved()).unwrap_or_default();
+            let hx = hammer_x(&model, &sb);
+            let ends: Vec<_> = (21..=108u8).map(|m| string_ends(&model, &sb, hx, m)).collect();
+            assert_eq!(ends, (21..=108u8).map(|m| string_ends(&hung, &sb, hx, m)).collect::<Vec<_>>(), "the strings stay");
+            let (lit, level) = (|_: Part| false, |_: u8| 0.0);
+            let ctx = |model| Ctx { model, sb: &sb, ends: &ends, hx, obs: None, key: None, lit: &lit, level: &level, span: keyboard_span(model, &sb), key_front: -0.44, key_back: -0.29, kz: -0.175, vertical };
+            let (c, c0) = (ctx(&model), ctx(&hung));
+            for m in [21u8, 85] {
+                let n = model.note(m);
+                let e = ends[(m - 21) as usize];
+                let ((ax, ay), (bx, by), _) = e;
+                let share = |t: f64| drawn_share(&model, &sb, e, m, t);
+                let (s0, s1) = (share(n.strike_hung), share(n.strike_pos));
+                let (dx, dy) = ((s1 - s0) * (bx - ax), (s1 - s0) * (by - ay));
+                assert!(dx.hypot(dy) > 1e-3, "key {m} ({vertical}): moved {dx}, {dy}");
+                // The crown on the strings (along, up) and across, edited and hung.
+                let (crown, want) = if vertical {
+                    let u = Upright::new(1.0);
+                    let at = |h: &Hammer| rot((u.pivot.0 + U_CROWN, u.pivot.1 + U_SHANK_L + h.along), u.pivot, -h.blow);
+                    let (h, h0) = (u.hammer(&c, m), u.hammer(&c0, m));
+                    assert!((h.rest, h.checked) == (h0.rest, h0.checked), "key {m}: the upright's rails stay");
+                    let deeper = string_z(&sb, e, m, s0) - string_z(&sb, e, m, s1);
+                    let (p, p0) = (at(&h), at(&h0));
+                    ((p.0 - p0.0, p.1 - p0.1, h.side), (deeper, -dx, -dy))
+                } else {
+                    let g = Geo::at(&c, c.hx_at(m));
+                    assert!((g.yh - (ax + s0 * (bx - ax))).abs() < 1e-9, "key {m}'s action where the hammers hang");
+                    let at = |h: &Hammer| rot((g.pivot.0 + SHANK_L + h.along, g.pivot.1 + h.h), g.pivot, h.blow);
+                    let (h, h0) = (hammer(&c, &g, m), hammer(&c0, &g, m));
+                    assert!((h.rest, h.checked, h.h) == (h0.rest, h0.checked, h0.h), "key {m}: the grand's head and rails stay");
+                    let up = string_z(&sb, e, m, s1) - string_z(&sb, e, m, s0);
+                    let (p, p0) = (at(&h), at(&h0));
+                    // The hung crown on its string, exactly.
+                    assert!((p0.0 - g.yh).abs() < 1e-9 && (p0.1 - string_z(&sb, e, m, s0)).abs() < 1e-9, "key {m}'s hung crown");
+                    ((p.0 - p0.0, p.1 - p0.1, h.side), (dx, up, -dy))
+                };
+                for (got, want, what) in [(crown.0, want.0, "along"), (crown.1, want.1, "up"), (crown.2, want.2, "across")] {
+                    assert!((got - want).abs() < 1e-9, "key {m} ({vertical}): the crown moved {got} {what}, the strike point {want}");
+                }
+            }
+            // Every upright crown, moved or not, lands on its strings where
+            // they are struck, turned as drawn.
+            if vertical {
+                let u = Upright::new(1.0);
+                for m in 21..=108u8 {
+                    let n = model.note(m);
+                    let e = ends[(m - 21) as usize];
+                    let s = drawn_share(&model, &sb, e, m, n.strike_pos);
+                    let want = (-string_z(&sb, e, m, s), 1.0 - ((e.0).0 + s * ((e.1).0 - (e.0).0) - hx));
+                    let h = u.hammer(&c, m);
+                    let got = rot((u.pivot.0 + U_CROWN, u.pivot.1 + U_SHANK_L + h.along), u.pivot, -h.blow);
+                    assert!((got.0 - want.0).abs() < 1e-9 && (got.1 - want.1).abs() < 1e-9, "upright key {m}'s crown at {got:?}, struck at {want:?}");
+                }
+            }
+            // The bass's strings slant: its hammer goes across as well.
+            let e = ends[0];
+            assert!(((e.1).1 - (e.0).1).abs() > 1e-3);
         }
     }
 

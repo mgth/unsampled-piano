@@ -57,13 +57,47 @@ pub const MEASURES: [Id; 11] = [
     Id::Lines2540Late,
     Id::Lines4070Mid,
 ];
-const NM: usize = MEASURES.len();
+/// The column after [`MEASURES`]: the note's loudness where the pianist
+/// sits, in phons (ISO 532-1, [`crate::loudness`]). No recording's level is
+/// used (most sets keep none: Splendid's notes are each normalised to full
+/// scale), so this column has no reference: whatever the target, each key's loudness is
+/// held to the model's own trend along the keyboard, as a technician evens
+/// a piano by ear. The trend itself, a register too soft or too loud, is
+/// the laws' business.
+const LOUD: usize = MEASURES.len();
+const NM: usize = MEASURES.len() + 1;
+/// The loudness's floor, phons: about the step a listener just tells apart
+/// between two notes. The real grands' keys depart from their trend by
+/// 1.4-2.0 phons rms at the player (BiVib, Plath, Liang, C2-C7), against
+/// 2.2-4.3 dB in level: what they even is the loudness, not the level.
+const LOUD_FLOOR: f64 = 1.0;
+/// The loudness is read over this window after the onset, s: the attack,
+/// where the ear judges how hard a note is struck.
+const LOUD_WINDOW: f64 = 0.3;
+/// The window's ends, s: a rise before the onset (one frame of [`onset`],
+/// which places it to 5 ms) and a fall over its last 50 ms (2.75 periods of
+/// A1). Cut bare, a bass note's loudness depended by up to 13 phons on its
+/// phase at the cut; tapered, a tone's by less than 0.1.
+const LOUD_RISE: f64 = 0.005;
+const LOUD_FALL: f64 = 0.05;
+/// The layers whose loudness is held, whatever the layers fitted: pp too,
+/// where a technician's needle and the blow show most (pp, mf, ff).
+const LOUD_LAYERS: [u8; 3] = [4, 8, 13];
+/// The pianist's ears (two omnis where a seated player's head is), laid over
+/// the bench's listening in place of its close microphones.
+const PLAYER: &str = "archive/presets/listening/Microphones/player.toml";
+/// Level the model's C4-B5 at ff are set to at the player, dB SPL over the
+/// loudness window: Plath's concert grand at the same place at f, the one
+/// recording in pascals (82-84 dB SPL there). Loudness is not linear in
+/// level, so its scale needs one; the model's output is not in pascals.
+const CALIBRATION_SPL: f64 = 83.4;
 /// A residual weighs at most this many floors in the cost: a reference that
 /// reads its noise at one key must not decide alone. A measure the model
 /// loses (a line fallen under its noise) counts as this far.
 const CLIP: f64 = 4.0;
-/// Half-width of the running median of the trend, keys.
-const SPAN: usize = 5;
+/// The trend along the keyboard and the choice along it, shared with the
+/// strike point's pass and the player (piano_technician::keyboard).
+pub(crate) use piano_technician::keyboard::{chain_choice, median, trend, SPAN};
 /// A key is fitted when it has this many residuals over its layers and
 /// measures.
 const MIN_ROWS: usize = 6;
@@ -118,18 +152,18 @@ impl Table {
     fn step(self) -> f64 {
         match self {
             Table::Voicing => 0.3,
-            Table::Strike => 0.03,
-            Table::Blow => 0.1,
+            Table::Strike => 0.5,
+            Table::Blow => 0.05,
             Table::Unison => 0.5,
         }
     }
 
-    /// A technician's plausible range at a key ([`piano_params::KEY_TABLES`]);
-    /// the strike point moves ±0.05 below C7, where a hammer's place on its
-    /// shank and the strike line leave little room (docs/technician.md).
-    pub fn bounds(self, midi: u8) -> (f64, f64) {
+    /// A technician's plausible range at a key ([`piano_params::KEY_TABLES`]),
+    /// the same on every key: the strike point is in millimetres, which a
+    /// hammer's place on its shank is set by (docs/technician.md).
+    pub fn bounds(self, _midi: u8) -> (f64, f64) {
         let k = self.meta();
-        if self == Table::Strike && midi < 97 { (-0.05, 0.05) } else { (k.min, k.max) }
+        (k.min, k.max)
     }
 
     fn half(self, midi: u8) -> f64 {
@@ -174,7 +208,7 @@ impl Target {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Target::Match => "match",
             Target::Even => "even",
@@ -211,7 +245,7 @@ fn midi(i: usize) -> u8 {
     LOW + i as u8
 }
 
-fn quantise(v: f64) -> f64 {
+pub(crate) fn quantise(v: f64) -> f64 {
     (v / QUANTUM).round() * QUANTUM
 }
 
@@ -222,40 +256,90 @@ fn on_grid(t: Table, midi: u8, v: f64) -> f64 {
     quantise(v).clamp((lo / QUANTUM).ceil() * QUANTUM, (hi / QUANTUM).floor() * QUANTUM)
 }
 
+/// The measures of [`MEASURES`] in floors; the loudness left empty (it comes
+/// from its own render, [`loudness_notes`]).
 fn scaled(a: &measure::Analysis) -> [Option<f64>; NM] {
-    MEASURES.map(|id| {
+    let mut out = [None; NM];
+    for (o, &id) in out.iter_mut().zip(MEASURES.iter()) {
         let d = measure::def(id);
-        a.get(id).map(|v| tf(v, d.log) / d.floor).filter(|v| v.is_finite())
-    })
+        *o = a.get(id).map(|v| tf(v, d.log) / d.floor).filter(|v| v.is_finite());
+    }
+    out
 }
 
 /// A value in floors back in the measure's own unit.
 fn unscaled(m: usize, v: f64) -> f64 {
+    if m == LOUD {
+        return v * LOUD_FLOOR;
+    }
     let d = measure::def(MEASURES[m]);
     if d.log { 10f64.powf(v * d.floor) } else { v * d.floor }
 }
 
-fn median(mut v: Vec<f64>) -> Option<f64> {
-    if v.is_empty() {
-        return None;
-    }
-    v.sort_by(f64::total_cmp);
-    let n = v.len();
-    Some(if n % 2 == 1 { v[n / 2] } else { 0.5 * (v[n / 2 - 1] + v[n / 2]) })
+fn measure_name(m: usize) -> &'static str {
+    if m == LOUD { "Loudness at the player" } else { measure::def(MEASURES[m]).name }
 }
 
-/// A measure's smooth trend along the keyboard: at each key, the median of
-/// the keys within [`SPAN`] that have the measure, the key itself left out
-/// (a key's own oddity must not pull its trend); the value itself where no
-/// neighbour has one, which leaves it no residual.
-pub fn trend(series: &BTreeMap<u8, f64>) -> BTreeMap<u8, f64> {
-    series
-        .iter()
-        .map(|(&m, &v)| {
-            let near: Vec<f64> = series.range(m.saturating_sub(SPAN as u8)..=m.saturating_add(SPAN as u8)).filter(|&(&n, _)| n != m).map(|(_, &x)| x).collect();
-            (m, median(near).unwrap_or(v))
-        })
-        .collect()
+/// First sample of the first 5 ms frame whose power (summed over the
+/// channels) reaches 1 % of the strongest frame's: the onset of the
+/// loudness window alone. The comparison tool's other measures find theirs
+/// sample by sample (`piano_analysis::inharm::onset_channels`), and the two can differ: a
+/// brief click before the note counts there, not here.
+fn onset(ch: &[Vec<f32>; 2], sr: f64) -> usize {
+    let fr = ((0.005 * sr) as usize).max(1);
+    let p: Vec<f64> = (0..ch[0].len().div_ceil(fr))
+        .map(|j| ch.iter().map(|c| c[j * fr..((j + 1) * fr).min(c.len())].iter().map(|&v| (v as f64).powi(2)).sum::<f64>()).sum())
+        .collect();
+    let peak = p.iter().copied().fold(0.0, f64::max);
+    p.iter().position(|&v| v >= 0.01 * peak).unwrap_or(0) * fr
+}
+
+/// The window read for the loudness, per channel, in the render's unit:
+/// [`LOUD_WINDOW`] s from the onset, with [`LOUD_RISE`] s before it, its
+/// ends tapered ([`crate::loudness::taper`]: the fall inside the window,
+/// the rise before the onset) and scaled to keep a steady sound's mean
+/// square.
+fn loud_window(ch: &[Vec<f32>; 2], sr: f64) -> [Vec<f64>; 2] {
+    let rise = (LOUD_RISE * sr) as usize;
+    let o = onset(ch, sr);
+    let a = o.saturating_sub(rise);
+    let n = (LOUD_WINDOW * sr) as usize;
+    ch.each_ref().map(|c| {
+        let mut w: Vec<f64> = c[a.min(c.len())..(o + n).min(c.len())].iter().map(|&v| v as f64).collect();
+        crate::loudness::taper(&mut w, o - a, (LOUD_FALL * sr) as usize);
+        w
+    })
+}
+
+/// Pascals per unit of the model's output at the player, set once so that
+/// its C4-B5 at ff read [`CALIBRATION_SPL`] (the median of the keys), and
+/// the number of attacks rendered for it.
+fn calibrate(player: &PianoModel, quality: Quality, threads: usize) -> (f64, usize) {
+    let r = Renderer::new(player, quality);
+    let sr = f64::from(crate::model::SR);
+    let ff = LAYERS.iter().find(|x| x.0 == 13).map_or(100, |x| x.2);
+    let keys: Vec<u8> = (60..=83).collect();
+    let levels = score::parallel(&keys, threads, |&k| {
+        let w = loud_window(&r.note_start(k, ff, LOUD_WINDOW + 0.1), sr);
+        let e = w.iter().map(|c| c.iter().map(|v| v * v).sum::<f64>() / c.len().max(1) as f64).sum::<f64>() / 2.0;
+        10.0 * e.max(1e-30).log10()
+    });
+    let level = median(levels).unwrap_or(0.0);
+    // dB SPL = level + 20 log10(pa) + 20 log10(1 / 20 µPa)
+    (10f64.powf((CALIBRATION_SPL - 20.0 * (1.0 / 20e-6f64).log10() - level) / 20.0), keys.len())
+}
+
+/// The loudness of `keys` at `layers`, at the player, in floors: the mean
+/// of the two ears' loudness (sones), as a level (phons).
+fn loudness_notes(player: &PianoModel, quality: Quality, pa: f64, keys: &[u8], layers: &[u8], threads: usize) -> Vec<((u8, u8), f64)> {
+    let r = Renderer::new(player, quality);
+    let sr = f64::from(crate::model::SR);
+    let notes: Vec<(u8, u8, u8)> = keys.iter().flat_map(|&k| LAYERS.iter().filter(|x| layers.contains(&x.0)).map(move |x| (k, x.0, x.2))).collect();
+    score::parallel(&notes, threads, |&(k, l, v)| {
+        let w = loud_window(&r.note_start(k, v, LOUD_WINDOW + 0.1), sr);
+        let n = w.iter().map(|c| crate::loudness::sones(&c.iter().map(|x| x * pa).collect::<Vec<_>>(), sr)).sum::<f64>() / 2.0;
+        ((k, l), crate::loudness::phons(n) / LOUD_FLOOR)
+    })
 }
 
 /// The trends of every (layer, measure) of a set of measures.
@@ -301,14 +385,26 @@ impl Objective {
     /// `reference` holds every recording of each layer, the trends are read
     /// on them all; the keys and layers of `shared` (a recording another
     /// layer holds too) give no row, so that a note counts once in the cost.
-    fn new(target: Target, model: &Meas, reference: &Meas, layers: &[u8], shared: &HashSet<(u8, u8)>) -> Self {
-        let mt = trends(model, layers);
+    /// The loudness ([`LOUD`]) gives a row at each layer of `loud_layers`
+    /// the model has it at, aimed at the model's own trend whatever the
+    /// target: no recording keeps its level.
+    fn new(target: Target, model: &Meas, reference: &Meas, layers: &[u8], loud_layers: &[u8], shared: &HashSet<(u8, u8)>) -> Self {
+        let mut all_layers = layers.to_vec();
+        all_layers.extend(loud_layers);
+        all_layers.sort();
+        all_layers.dedup();
+        let mt = trends(model, &all_layers);
         let rt = trends(reference, layers);
         let mut rows = vec![Vec::new(); N];
         for (i, r) in rows.iter_mut().enumerate() {
             let k = midi(i);
+            for &l in loud_layers {
+                if let (Some(_), Some(&model_trend)) = (model.get(&(k, l)).and_then(|v| v[LOUD]), mt[&(l, LOUD)].get(&k)) {
+                    r.push(Row { layer: l, m: LOUD, model_trend, offset: 0.0 });
+                }
+            }
             for &l in layers.iter().filter(|&&l| !shared.contains(&(k, l))) {
-                for m in 0..NM {
+                for m in 0..MEASURES.len() {
                     let (Some(_), Some(&model_trend)) = (model.get(&(k, l)).and_then(|v| v[m]), mt[&(l, m)].get(&k)) else { continue };
                     let offset = match target {
                         Target::Even => 0.0,
@@ -320,7 +416,8 @@ impl Objective {
                     r.push(Row { layer: l, m, model_trend, offset });
                 }
             }
-            if r.len() < MIN_ROWS {
+            // The loudness alone does not make a key fitted.
+            if r.iter().filter(|row| row.m != LOUD).count() < MIN_ROWS {
                 r.clear();
             }
         }
@@ -429,43 +526,6 @@ impl Linear {
     }
 }
 
-/// One choice per fitted key among (value, cost), minimising the costs plus
-/// `smooth` · ((v_k − v_next) / scale)² / gap between consecutive fitted
-/// keys `gap` keys apart (what a line through the keys between them would
-/// pay): dynamic programming along the keyboard. Returns the chosen index
-/// per entry of `keys`.
-pub(crate) fn chain_choice(keys: &[(usize, Vec<(f64, f64)>)], smooth: f64, scale: f64) -> Vec<usize> {
-    if keys.is_empty() {
-        return Vec::new();
-    }
-    let mut best: Vec<f64> = keys[0].1.iter().map(|c| c.1).collect();
-    let mut from: Vec<Vec<usize>> = vec![vec![0; keys[0].1.len()]];
-    for w in 1..keys.len() {
-        let gap = (keys[w].0 - keys[w - 1].0).max(1) as f64;
-        let (prev, cur) = (&keys[w - 1].1, &keys[w].1);
-        let mut next = Vec::with_capacity(cur.len());
-        let mut arg = Vec::with_capacity(cur.len());
-        for &(v, c) in cur {
-            let (j, b) = prev
-                .iter()
-                .enumerate()
-                .map(|(j, &(pv, _))| (j, best[j] + smooth * ((v - pv) / scale).powi(2) / gap))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .unwrap();
-            next.push(c + b);
-            arg.push(j);
-        }
-        best = next;
-        from.push(arg);
-    }
-    let mut out = vec![0; keys.len()];
-    out[keys.len() - 1] = best.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
-    for w in (1..keys.len()).rev() {
-        out[w - 1] = from[w][out[w]];
-    }
-    out
-}
-
 /// The keys without data get the line between their nearest fitted keys
 /// (the nearest one's value beyond the last), within the bounds, in the
 /// tables retouched only: the others keep every value as it came in.
@@ -520,6 +580,10 @@ fn undamped(model: &PianoModel, quality: Quality) -> Vec<bool> {
 /// Renders models with the given tables and measures them, counting.
 struct Bench {
     base: PianoModel,
+    /// The same instrument heard from the pianist's seat ([`PLAYER`]).
+    player: PianoModel,
+    /// Pascals per unit of `player`'s output ([`calibrate`]).
+    pa: f64,
     quality: Quality,
     layers: Vec<u8>,
     threads: usize,
@@ -527,45 +591,75 @@ struct Bench {
     notes: usize,
 }
 
+/// The instrument as the pianist hears it, without the recording chain
+/// after the microphones: the output equaliser off. It is not part of the
+/// piano and the seated pianist does not hear it: an EQ bell left in a
+/// preset moved F4's loudness against its neighbours by 1.7 phons, more than
+/// the fit's floor, and the retouch would mend the piano for it. (The
+/// output limiter is the live host's, piano-control, and never acts on
+/// these offline renders.)
+fn without_recording_chain(mut m: PianoModel) -> PianoModel {
+    m.eq.enabled = 0.0;
+    m
+}
+
+/// `base` with the tables `x`.
+fn with_tables(base: &PianoModel, x: &Values) -> PianoModel {
+    let mut m = *base;
+    m.technician = technician(&base.technician, x);
+    m
+}
+
+/// The measures of `res` with the loudness of `loud` put in.
+fn merged(res: &Results, loud: Vec<((u8, u8), f64)>) -> Meas {
+    let mut meas: Meas = res.iter().map(|(k, a)| (*k, scaled(a))).collect();
+    for (k, v) in loud {
+        meas.entry(k).or_insert([None; NM])[LOUD] = Some(v).filter(|v| v.is_finite());
+    }
+    meas
+}
+
 impl Bench {
+    fn new(base: PianoModel, root: &Path, quality: Quality, layers: Vec<u8>, threads: usize) -> Result<Self, String> {
+        let player = without_recording_chain(piano_host::load_listening(&root.join(PLAYER), &base)?);
+        let (pa, notes) = calibrate(&player, quality, threads);
+        eprintln!("retouch: loudness at the player, {:.1} Pa per unit of the output ({CALIBRATION_SPL} dB SPL at C4-B5, ff)", pa);
+        Ok(Self { base, player, pa, quality, layers, threads, renders: 0, notes })
+    }
+
     fn model(&self, x: &Values) -> PianoModel {
-        let mut m = self.base;
-        m.technician = technician(&self.base.technician, x);
-        m
+        with_tables(&self.base, x)
     }
 }
 
 impl Measurer for Bench {
     fn measure(&mut self, x: &Values, keys: &[u8], what: &str) -> Meas {
         let t = Instant::now();
-        let r = Renderer::from_model(&self.model(x), self.quality);
+        let r = Renderer::new(&self.model(x), self.quality);
         let res: Results = score::render_notes(&r, keys, &self.layers, &[], self.threads);
+        let loud = loudness_notes(&with_tables(&self.player, x), self.quality, self.pa, keys, &LOUD_LAYERS, self.threads);
         self.renders += 1;
-        self.notes += res.len();
-        eprintln!("  render {}: {what}, {} notes in {:.0} s", self.renders, res.len(), t.elapsed().as_secs_f64());
-        res.iter().map(|(k, a)| (*k, scaled(a))).collect()
+        self.notes += res.len() + loud.len();
+        eprintln!("  render {}: {what}, {} notes and {} attacks at the player in {:.0} s", self.renders, res.len(), loud.len(), t.elapsed().as_secs_f64());
+        merged(&res, loud)
     }
 
     fn measure_each(&mut self, items: &[(u8, Values)], what: &str) -> Vec<Meas> {
         let t = Instant::now();
-        let (base, quality, layers) = (self.base, self.quality, self.layers.clone());
-        let model = |x: &Values| {
-            let mut m = base;
-            m.technician = technician(&base.technician, x);
-            m
-        };
+        let (base, player, pa, quality, layers) = (self.base, self.player, self.pa, self.quality, self.layers.clone());
         let done = Mutex::new(Vec::new());
         score::parallel(&(0..items.len()).collect::<Vec<_>>(), self.threads, |&j| {
             let (k, x) = &items[j];
-            let r = Renderer::from_model(&model(x), quality);
+            let r = Renderer::new(&with_tables(&base, x), quality);
             let res = score::render_notes(&r, &[*k], &layers, &[], 1);
-            let meas: Meas = res.iter().map(|(k, a)| (*k, scaled(a))).collect();
-            done.lock().unwrap().push((j, meas));
+            let loud = loudness_notes(&with_tables(&player, x), quality, pa, &[*k], &LOUD_LAYERS, 1);
+            let n = res.len() + loud.len();
+            done.lock().unwrap().push((j, merged(&res, loud), n));
         });
-        let mut out: Vec<(usize, Meas)> = done.into_inner().unwrap();
+        let mut out: Vec<(usize, Meas, usize)> = done.into_inner().unwrap();
         out.sort_by_key(|x| x.0);
         self.renders += items.len();
-        self.notes += out.iter().map(|x| x.1.len()).sum::<usize>();
+        self.notes += out.iter().map(|x| x.2).sum::<usize>();
         eprintln!("  {} renders of one key: {what}, in {:.0} s", items.len(), t.elapsed().as_secs_f64());
         out.into_iter().map(|x| x.1).collect()
     }
@@ -757,7 +851,7 @@ fn rms(v: &[f64]) -> f64 {
 }
 
 /// (key, layer) pairs.
-type Keys = HashSet<(u8, u8)>;
+pub(crate) type Keys = HashSet<(u8, u8)>;
 
 /// The reference's layers to fit: those asked (or mf and ff), that it
 /// recorded; its recordings at them, all of them (each layer's trend is read
@@ -766,19 +860,24 @@ type Keys = HashSet<(u8, u8)>;
 /// Splendid's pp and mf are the same files), which give no row in the cost:
 /// a note counts once. A layer left with no row of its own is not fitted
 /// (nor rendered).
-fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, Results, Keys), String> {
+/// `pass` names the run in its messages ("retouch", "strike"), its option
+/// `--<pass>-layers`. A layer asked twice is counted once.
+pub(crate) fn choose_layers(reference: Option<&Results>, asked: &[u8], pass: &str) -> Result<(Vec<u8>, Results, Keys), String> {
     let lname = |l: u8| LAYERS.iter().find(|x| x.0 == l).map_or("?", |x| x.1);
+    let mut asked = asked.to_vec();
+    asked.sort();
+    asked.dedup();
     let Some(r) = reference else {
-        return Ok((if asked.is_empty() { vec![8, 13] } else { asked.to_vec() }, Results::new(), HashSet::new()));
+        return Ok((if asked.is_empty() { vec![8, 13] } else { asked }, Results::new(), HashSet::new()));
     };
     let has = |l: u8| r.keys().any(|k| k.1 == l);
     let mut layers: Vec<u8> = if asked.is_empty() {
         [8u8, 13].into_iter().filter(|&l| has(l)).collect()
     } else {
         if let Some(&l) = asked.iter().find(|&&l| !has(l)) {
-            return Err(format!("--retouch-layers: the reference has no {} layer", lname(l)));
+            return Err(format!("--{pass}-layers: the reference has no {} layer", lname(l)));
         }
-        asked.to_vec()
+        asked
     };
     layers.sort();
     layers.dedup();
@@ -794,7 +893,7 @@ fn choose_layers(reference: Option<&Results>, asked: &[u8]) -> Result<(Vec<u8>, 
         }
         if let Some(&(_, o)) = dropped.first() {
             eprintln!(
-                "retouch: the reference's {} and {} are the same recording at {} key{}: counted once there, as {}",
+                "{pass}: the reference's {} and {} are the same recording at {} key{}: counted once there, as {}",
                 lname(l),
                 lname(o),
                 dropped.len(),
@@ -1029,11 +1128,11 @@ pub fn with_section(text: &str, section: &str) -> String {
 }
 
 /// The files of a run, in its output folder.
-struct Outputs {
-    fragment: PathBuf,
-    preset: PathBuf,
-    report_json: PathBuf,
-    report_md: PathBuf,
+pub(crate) struct Outputs {
+    pub fragment: PathBuf,
+    pub preset: PathBuf,
+    pub report_json: PathBuf,
+    pub report_md: PathBuf,
     isolation: PathBuf,
 }
 
@@ -1045,7 +1144,7 @@ pub const RETOUCHED: &str = "retouched.toml";
 impl Outputs {
     /// Creates the folder; refuses one where a file would overwrite the
     /// input preset.
-    fn new(out: &Path, input: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn new(out: &Path, input: Option<&Path>, option: &str) -> Result<Self, String> {
         std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
         let dir = out.canonicalize().map_err(|e| format!("{}: {e}", out.display()))?;
         let o = Self {
@@ -1059,7 +1158,7 @@ impl Outputs {
             let p = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
             for f in [&o.fragment, &o.preset, &o.report_json, &o.report_md, &o.isolation] {
                 if *f == p || f.canonicalize().is_ok_and(|g| g == p) || same_file(f, &p) {
-                    return Err(format!("--retouch-out: {} would overwrite the input preset; choose another folder", f.display()));
+                    return Err(format!("{option}: {} would overwrite the input preset; choose another folder", f.display()));
                 }
             }
         }
@@ -1086,7 +1185,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// over it: an existing file is never truncated in place, so a file another
 /// path links to (the input preset through a hard link) keeps its text. All
 /// are written before any is renamed; on a failure the temporaries go.
-fn write_all(files: &[(&Path, &[u8])]) -> Result<(), String> {
+pub(crate) fn write_all(files: &[(&Path, &[u8])]) -> Result<(), String> {
     let tmp = |p: &Path| {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("out");
         p.with_file_name(format!(".{name}.{}.part", std::process::id()))
@@ -1113,7 +1212,7 @@ fn write_all(files: &[(&Path, &[u8])]) -> Result<(), String> {
 
 /// The paths where two models differ, as their presets would write them
 /// (at most `max`).
-fn differences(a: &PianoModel, b: &PianoModel, max: usize) -> Vec<String> {
+pub(crate) fn differences(a: &PianoModel, b: &PianoModel, max: usize) -> Vec<String> {
     fn walk(a: &toml::Value, b: &toml::Value, path: &str, out: &mut Vec<String>) {
         match (a, b) {
             (toml::Value::Table(x), toml::Value::Table(y)) => {
@@ -1146,7 +1245,7 @@ fn differences(a: &PianoModel, b: &PianoModel, max: usize) -> Vec<String> {
 /// checked: read back as a preset and `replay`ed (the bench's listening laid
 /// over it), it must be `expected`, the model the search ended on, in every
 /// parameter.
-fn export(text: &str, section: &str, replay: impl Fn(PianoModel) -> Result<PianoModel, String>, expected: &PianoModel) -> Result<String, String> {
+pub(crate) fn export(text: &str, section: &str, replay: impl Fn(PianoModel) -> Result<PianoModel, String>, expected: &PianoModel) -> Result<String, String> {
     let full = with_section(text, section);
     let back: PianoModel = toml::from_str(&full).map_err(|e| format!("the retouched preset does not load: {e}"))?;
     let back = replay(back)?;
@@ -1185,14 +1284,16 @@ fn isolation(bench: &mut Bench, x: &Values, obj: &Objective, free: &[bool]) -> s
         for (&k, one) in keys.iter().zip(&ones) {
             let (mut leak, mut effect): (f64, f64) = (0.0, 0.0);
             let mut worst = String::new();
-            for &l in &bench.layers {
+            let mut layers = bench.layers.clone();
+            layers.extend(LOUD_LAYERS.iter().filter(|l| !bench.layers.contains(l)));
+            for &l in &layers {
                 for m in 0..NM {
                     let g = |s: &Meas| s.get(&(k, l)).and_then(|v| v[m]);
                     if let (Some(a), Some(b)) = (g(one), g(&m_all))
                         && (a - b).abs() > leak
                     {
                         leak = (a - b).abs();
-                        worst = format!("{} {}", measure::def(MEASURES[m]).name, LAYERS.iter().find(|x| x.0 == l).map_or("", |x| x.1));
+                        worst = format!("{} {}", measure_name(m), LAYERS.iter().find(|x| x.0 == l).map_or("", |x| x.1));
                     }
                     if let (Some(a), Some(b)) = (g(one), g(&base)) {
                         effect = effect.max((a - b).abs());
@@ -1214,6 +1315,68 @@ fn isolation(bench: &mut Bench, x: &Values, obj: &Objective, free: &[bool]) -> s
     json!(out)
 }
 
+/// A line per layer for the report: the fitted keys' loudness departures
+/// from the model's trend, rms and largest, before and after.
+fn loudness_summary<B: Measurer>(search: &Search<B>, before: &Meas, after: &Meas) -> String {
+    let mut out = String::from("| loudness at the player | rms before | rms after | largest after |\n|---|---|---|---|");
+    for l in LOUD_LAYERS {
+        let dev = |m: &Meas| -> Vec<(u8, f64)> {
+            (0..N)
+                .filter(|&i| search.fitted[i])
+                .flat_map(|i| search.obj.rows[i].iter().filter(|r| r.m == LOUD && r.layer == l).filter_map(move |r| Some((midi(i), r.residual(Objective::value(m, midi(i), r)?) * LOUD_FLOOR))))
+                .collect()
+        };
+        let (b, a) = (dev(before), dev(after));
+        if a.is_empty() {
+            continue;
+        }
+        let worst = a.iter().max_by(|x, y| x.1.abs().total_cmp(&y.1.abs())).unwrap();
+        let name = LAYERS.iter().find(|x| x.0 == l).map_or("?", |x| x.1);
+        let r = |v: &[(u8, f64)]| rms(&v.iter().map(|x| x.1).collect::<Vec<_>>());
+        let _ = write!(out, "\n| {name} | {:.1} phon | {:.1} phon | {:+.1} at {} |", r(&b), r(&a), worst.1, note_name(worst.0));
+    }
+    out
+}
+
+/// "min" or "max" when `v` is at an end of what `t` can take at `midi`: the
+/// grid inside the bounds ([`on_grid`]), where a value is kept.
+fn at_bound(t: Table, midi: u8, v: f64) -> Option<&'static str> {
+    let (lo, hi) = t.bounds(midi);
+    if v <= on_grid(t, midi, lo) + 1e-9 {
+        Some("min")
+    } else if v >= on_grid(t, midi, hi) - 1e-9 {
+        Some("max")
+    } else {
+        None
+    }
+}
+
+/// Brings the retouched `tables` within their bounds, the others left as
+/// they are: a value an older range allowed would otherwise be kept
+/// wherever its key's cost did not fall. A value moved goes to the grid
+/// inside the bounds ([`on_grid`]), which the preset's `f32` keeps exactly:
+/// the bound itself (0.05) would read back above it. Returns the keys
+/// moved, per table.
+fn within_bounds(x: &mut Values, tables: &[Table]) -> Vec<(Table, Vec<String>)> {
+    let mut moved = Vec::new();
+    for &t in tables {
+        let out: Vec<String> = (0..N)
+            .filter_map(|i| {
+                let (lo, hi) = t.bounds(midi(i));
+                let v = x[t as usize][i];
+                (v < lo || v > hi).then(|| {
+                    x[t as usize][i] = on_grid(t, midi(i), v);
+                    format!("{} {v:+.3}", note_name(midi(i)))
+                })
+            })
+            .collect();
+        if !out.is_empty() {
+            moved.push((t, out));
+        }
+    }
+    moved
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     mut sources: Vec<Source>,
@@ -1228,7 +1391,7 @@ pub fn run(
     low_priority(true);
     // Before any render: where the files go, and the input's text, read once
     // (the default instrument written whole, as a preset of it would be).
-    let files = Outputs::new(&opts.out, preset)?;
+    let files = Outputs::new(&opts.out, preset, "--retouch-out")?;
     let text = match preset {
         Some(p) => std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?,
         None => piano_host::preset_toml(&PianoModel::default()),
@@ -1252,7 +1415,7 @@ pub fn run(
         cache.lock().unwrap().save();
         Some(r)
     };
-    let (layers, recorded, shared) = choose_layers(reference.as_ref(), &opts.layers)?;
+    let (layers, recorded, shared) = choose_layers(reference.as_ref(), &opts.layers, "retouch")?;
     let lnames: Vec<&str> = layers.iter().filter_map(|&l| LAYERS.iter().find(|x| x.0 == l).map(|x| x.1)).collect();
     let ref_meas: Meas = recorded.iter().map(|(k, a)| (*k, scaled(a))).collect();
     let mut x: Values = [[0.0; N]; 4];
@@ -1262,12 +1425,17 @@ pub fn run(
         }
     }
     let x_in = x;
+    for (t, out) in within_bounds(&mut x, &opts.tables) {
+        eprintln!("retouch: {} brought within its bounds before the fit at {}", t.name(), out.join(", "));
+    }
     let free = undamped(model, quality);
-    let mut bench = Bench { base: *model, quality, layers: layers.clone(), threads: opts.threads, renders: 0, notes: 0 };
+    // Calibrated on the instrument the fit starts from (its tables brought
+    // within their bounds), which the first render measures too.
+    let mut bench = Bench::new(with_tables(model, &x), root, quality, layers.clone(), opts.threads)?;
     eprintln!("retouch: {} ({}), layers {}, tables {}, smoothness {}", opts.reference, opts.target.name(), lnames.join(", "), opts.tables.iter().map(|t| t.name()).collect::<Vec<_>>().join(", "), opts.smooth);
     let all: Vec<u8> = (LOW..=HIGH).collect();
     let base = bench.measure(&x, &all, "the model as it is, every key");
-    let obj = Objective::new(opts.target, &base, &ref_meas, &layers, &shared);
+    let obj = Objective::new(opts.target, &base, &ref_meas, &layers, &LOUD_LAYERS, &shared);
     let fitted: Vec<bool> = (0..N).map(|i| obj.fitted(i)).collect();
     let n_fit = fitted.iter().filter(|&&f| f).count();
     if n_fit == 0 {
@@ -1284,8 +1452,22 @@ pub fn run(
     let mut search = Search { bench, obj, tables: opts.tables.clone(), smooth: opts.smooth, fitted, undamped: free };
     let mut meas = base.clone();
     let mut log = Vec::new();
-    let steps: [(&str, bool); 3] = [("voicing, strike, blow (1)", true), ("unison", false), ("voicing, strike, blow (2)", true)];
-    for (n, (label, linear)) in steps.into_iter().enumerate() {
+    // The rounds of the tables asked for, the linear ones labelled by the
+    // tables they fit: a round with none of its tables is not run.
+    let linear: Vec<&str> = opts.tables.iter().filter(|&&t| t != Table::Unison).map(|t| t.name()).collect();
+    let unison = opts.tables.contains(&Table::Unison);
+    let mut steps: Vec<(String, bool)> = Vec::new();
+    if !linear.is_empty() {
+        steps.push((format!("{} (1)", linear.join(", ")), true));
+    }
+    if unison {
+        steps.push(("unison".into(), false));
+    }
+    if !linear.is_empty() {
+        steps.push((format!("{} (2)", linear.join(", ")), true));
+    }
+    for (n, (label, linear)) in steps.iter().enumerate() {
+        let (label, linear) = (label.as_str(), *linear);
         let (nx, nm, kept) = if linear { search.linear_round(&x, &meas, label, n == 0) } else { search.unison_round(&x, &meas, label) };
         x = nx;
         meas = nm;
@@ -1330,11 +1512,7 @@ pub fn run(
         let bounds: Vec<String> = Table::ALL
             .iter()
             .filter(|t| search.tables.contains(t) && x[**t as usize][i] != x_in[**t as usize][i])
-            .filter_map(|&t| {
-                let (lo, hi) = t.bounds(k);
-                let v = x[t as usize][i];
-                if v <= lo + 1e-9 { Some(format!("{} min", t.name())) } else if v >= hi - 1e-9 { Some(format!("{} max", t.name())) } else { None }
-            })
+            .filter_map(|&t| at_bound(t, k, x[t as usize][i]).map(|end| format!("{} {end}", t.name())))
             .collect();
         let size = Table::ALL.iter().map(|&t| (x[t as usize][i] - x_in[t as usize][i]).abs() / t.half(k)).fold(0.0, f64::max);
         let mut j = json!({ "key": note_name(k), "midi": k, "fitted": fit, "interpolated": !fit, "tables": tables, "bounds": bounds });
@@ -1347,7 +1525,7 @@ pub fn run(
                 .map(|row| {
                     let v = |m: &Meas| Objective::value(m, k, row);
                     json!({
-                        "measure": measure::def(MEASURES[row.m]).name, "layer": lname(row.layer),
+                        "measure": measure_name(row.m), "layer": lname(row.layer),
                         "before": v(&base).map(|x| unscaled(row.m, x)), "after": v(&after).map(|x| unscaled(row.m, x)),
                         "target": unscaled(row.m, row.aim()),
                         "residual_before": v(&base).map(|x| row.residual(x)), "residual_after": v(&after).map(|x| row.residual(x)),
@@ -1375,7 +1553,8 @@ pub fn run(
     let report = json!({
         "reference": opts.reference, "target": opts.target.name(), "layers": lnames,
         "tables_fitted": opts.tables.iter().map(|t| t.name()).collect::<Vec<_>>(),
-        "smoothness": opts.smooth, "measures": MEASURES.iter().map(|&id| measure::def(id).name).collect::<Vec<_>>(),
+        "smoothness": opts.smooth, "measures": (0..NM).map(measure_name).collect::<Vec<_>>(),
+        "loudness": { "floor_phons": LOUD_FLOOR, "window_s": LOUD_WINDOW, "layers": LOUD_LAYERS.map(lname), "calibration_db_spl": CALIBRATION_SPL, "pa_per_unit": search.bench.pa },
         "measure_version": measure::VERSION,
         "keys_fitted": n_fit, "keys_interpolated": N - n_fit, "keys_improved": improved,
         "cost_before": first, "cost_after": last, "rounds": log, "tables": stats,
@@ -1399,7 +1578,8 @@ pub fn run(
         N - n_fit,
         if opts.target == Target::Match { "against the reference's own" } else { "flattened" },
     );
-    let _ = writeln!(md, "These values are fitted on measures, not measured on a piano: listen to the preset before keeping them. The measures cannot judge levels (the recordings were normalised), and a match copies the reference's microphones and quirks too.\n");
+    let _ = writeln!(md, "These values are fitted on measures, not measured on a piano: listen to the preset before keeping them. Whatever the reference, each key's loudness at the player (ISO 532-1, pp, mf and ff, floor {LOUD_FLOOR} phon) is held to the model's own trend, as a technician evens a piano by ear: no key is aimed at a recording's loudness (most sets are normalised and keep no level). A match copies the reference's microphones and quirks too.\n");
+    let _ = writeln!(md, "{}\n", loudness_summary(&search, &base, &after));
     let _ = writeln!(md, "| table | rms | min | max | key-to-key step (rms, fitted keys) |\n|---|---|---|---|---|");
     for t in Table::ALL {
         let s = &stats[t.name()];
@@ -1510,10 +1690,10 @@ mod tests {
         // Beyond the last fitted key: its value, within the bounds.
         let mut f = [false; N];
         f[40] = true;
-        v[Table::Strike as usize][40] = 0.2;
+        v[Table::Strike as usize][40] = 2.5;
         fill_gaps(&mut v, &f, &Table::ALL);
-        assert_eq!(v[Table::Strike as usize][0], 51.0 * QUANTUM);
-        assert_eq!(v[Table::Strike as usize][87], 0.150390625 - QUANTUM);
+        assert_eq!(v[Table::Strike as usize][0], 2.0);
+        assert_eq!(v[Table::Strike as usize][87], 2.0);
     }
 
     #[test]
@@ -1565,7 +1745,7 @@ mod tests {
                 reference.insert((k, l), [Some(-3.0); NM]);
             }
         }
-        let obj = Objective::new(Target::Match, &model, &reference, &[8, 13], &HashSet::new());
+        let obj = Objective::new(Target::Match, &model, &reference, &[8, 13], &[8, 13], &HashSet::new());
         assert!((0..N).all(|i| obj.fitted(i)));
         assert!(obj.total(&model).abs() < 1e-12);
         // A measure the model loses counts at the clip.
@@ -1574,9 +1754,75 @@ mod tests {
         assert!((obj.cost(idx(60), &lost) - CLIP * CLIP).abs() < 1e-12);
         // Keys the reference lacks have no rows; with `even` they do.
         reference.retain(|k, _| k.0 % 3 == 0);
-        let obj = Objective::new(Target::Match, &model, &reference, &[8, 13], &HashSet::new());
+        let obj = Objective::new(Target::Match, &model, &reference, &[8, 13], &[8, 13], &HashSet::new());
         assert!(!obj.fitted(idx(61)) && obj.fitted(idx(60)));
-        assert!((0..N).all(|i| Objective::new(Target::Even, &model, &Meas::new(), &[8, 13], &HashSet::new()).fitted(i)));
+        assert!((0..N).all(|i| Objective::new(Target::Even, &model, &Meas::new(), &[8, 13], &[8, 13], &HashSet::new()).fitted(i)));
+    }
+
+    #[test]
+    fn the_player_hears_no_recording_chain() {
+        let mut m = PianoModel::default();
+        m.eq.enabled = 1.0;
+        let p = without_recording_chain(m);
+        assert!(!p.eq.is_on());
+        // Nothing else moves.
+        assert_eq!(PianoModel { eq: m.eq, ..p }, m);
+    }
+
+    #[test]
+    fn an_older_preset_s_values_are_brought_within_the_bounds_retouched() {
+        let mut x: Values = [[0.0; N]; 4];
+        x[Table::Blow as usize][idx(65)] = 0.125;
+        x[Table::Blow as usize][idx(66)] = -0.02;
+        x[Table::Voicing as usize][idx(65)] = 1.5;
+        let moved = within_bounds(&mut x, &[Table::Blow]);
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].1, vec!["F4 +0.125".to_string()]);
+        let v = x[Table::Blow as usize][idx(65)];
+        let hi = Table::Blow.bounds(65).1;
+        assert!(v <= hi && v > hi - QUANTUM, "{v}");
+        // The preset keeps it in f32: it must read back within the bound.
+        assert_eq!(f64::from(v as f32), v);
+        assert_eq!(x[Table::Blow as usize][idx(66)], -0.02);
+        // A table not retouched is left as it is.
+        assert_eq!(x[Table::Voicing as usize][idx(65)], 1.5);
+        // The value moved is at the end of the range the report names.
+        assert_eq!(at_bound(Table::Blow, 65, v), Some("max"));
+        assert_eq!(at_bound(Table::Blow, 65, -v), Some("min"));
+        assert_eq!(at_bound(Table::Blow, 65, 0.02), None);
+    }
+
+    #[test]
+    fn the_loudness_is_held_to_the_model_s_own_trend() {
+        // The model: every measure flat, the loudness zigzagging by ±1 floor
+        // at pp, mf and ff; the reference has no loudness (normalised).
+        let mut model = Meas::new();
+        let mut reference = Meas::new();
+        for k in LOW..=HIGH {
+            for l in [4u8, 8, 13] {
+                let mut v = [Some(0.5); NM];
+                v[LOUD] = Some(80.0 + if k % 2 == 0 { 1.0 } else { -1.0 });
+                model.insert((k, l), v);
+            }
+            for l in [8u8, 13] {
+                let mut v = [Some(0.5); NM];
+                v[LOUD] = None;
+                reference.insert((k, l), v);
+            }
+        }
+        let obj = Objective::new(Target::Match, &model, &reference, &[8, 13], &LOUD_LAYERS, &HashSet::new());
+        // Each key's loudness rows aim at its neighbours' median, at every
+        // loudness layer, whatever the reference lacks: around C4 (81), the
+        // ten keys within five are six odd ones (79) and four even (81).
+        let i = idx(60);
+        let loud: Vec<&Row> = obj.rows[i].iter().filter(|r| r.m == LOUD).collect();
+        assert_eq!(loud.len(), 3);
+        assert!(loud.iter().all(|r| r.offset == 0.0 && (r.aim() - 79.0).abs() < 1e-12));
+        assert!((obj.cost(i, &model) - 3.0 * 2.0f64.powi(2)).abs() < 1e-12);
+        // The loudness alone does not make a key fitted.
+        reference.retain(|k, _| k.0 != 61);
+        let obj = Objective::new(Target::Match, &model, &reference, &[8, 13], &LOUD_LAYERS, &HashSet::new());
+        assert!(!obj.fitted(idx(61)) && obj.fitted(idx(60)));
     }
 
     #[test]
@@ -1633,14 +1879,14 @@ mod tests {
             r.insert((k, 8), recording(k as f64));
             r.insert((k, 13), recording(1.0));
         }
-        assert_eq!(choose_layers(Some(&r), &[]).unwrap().0, vec![8, 13]);
-        let (layers, kept, shared) = choose_layers(Some(&r), &[4, 8, 13]).unwrap();
+        assert_eq!(choose_layers(Some(&r), &[], "retouch").unwrap().0, vec![8, 13]);
+        let (layers, kept, shared) = choose_layers(Some(&r), &[4, 8, 13], "retouch").unwrap();
         assert_eq!(layers, vec![8, 13]);
         assert!(!kept.keys().any(|k| k.1 == 4));
         assert!(shared.contains(&(40, 4)) && shared.contains(&(60, 4)));
-        assert!(choose_layers(Some(&r), &[4]).is_ok());
+        assert!(choose_layers(Some(&r), &[4], "retouch").is_ok());
         r.retain(|k, _| k.1 != 13);
-        assert_eq!(choose_layers(Some(&r), &[]).unwrap().0, vec![8]);
+        assert_eq!(choose_layers(Some(&r), &[], "retouch").unwrap().0, vec![8]);
     }
 
     #[test]
@@ -1652,7 +1898,7 @@ mod tests {
         r.insert((61, 8), recording(6.0));
         r.insert((60, 13), recording(5.0));
         r.insert((62, 13), recording(7.0));
-        let (layers, kept, shared) = choose_layers(Some(&r), &[]).unwrap();
+        let (layers, kept, shared) = choose_layers(Some(&r), &[], "retouch").unwrap();
         assert_eq!(layers, vec![8, 13]);
         assert_eq!(kept.len(), 4);
         assert_eq!(shared, HashSet::from([(60, 8)]));
@@ -1672,9 +1918,9 @@ mod tests {
         r.insert((62, 13), recording(5.0));
         let model: Meas = (LOW..=HIGH).flat_map(|k| [8u8, 13].map(|l| ((k, l), [Some(1.0); NM]))).collect();
         let objective = |asked: &[u8]| {
-            let (layers, rec, shared) = choose_layers(Some(&r), asked).unwrap();
+            let (layers, rec, shared) = choose_layers(Some(&r), asked, "retouch").unwrap();
             let reference: Meas = rec.iter().map(|(k, a)| (*k, scaled(a))).collect();
-            (layers.clone(), Objective::new(Target::Match, &model, &reference, &layers, &shared))
+            (layers.clone(), Objective::new(Target::Match, &model, &reference, &layers, &[], &shared))
         };
         let (l1, alone) = objective(&[8]);
         let (l2, both) = objective(&[8, 13]);
@@ -1739,7 +1985,7 @@ mod tests {
         let mut bench = Synthetic { layers: vec![8, 13], free: free.clone(), leak };
         let all: Vec<u8> = (LOW..=HIGH).collect();
         let base = bench.measure(x, &all, "");
-        let mut obj = Objective::new(Target::Even, &base, &Meas::new(), &[8, 13], &HashSet::new());
+        let mut obj = Objective::new(Target::Even, &base, &Meas::new(), &[8, 13], &[], &HashSet::new());
         for (i, r) in obj.rows.iter_mut().enumerate() {
             if !fitted_keys.contains(&midi(i)) {
                 r.clear();
@@ -1829,13 +2075,13 @@ mod tests {
         let d = scratch("paths");
         let input = d.join(FRAGMENT);
         std::fs::write(&input, "[tuning]\na4 = 442.0\n").unwrap();
-        assert!(Outputs::new(&d, Some(&input)).is_err());
+        assert!(Outputs::new(&d, Some(&input), "--retouch-out").is_err());
         let input2 = d.join(RETOUCHED);
         std::fs::write(&input2, "").unwrap();
-        assert!(Outputs::new(&d.join("."), Some(&input2)).is_err());
+        assert!(Outputs::new(&d.join("."), Some(&input2), "--retouch-out").is_err());
         // Elsewhere, any name: two files that never share one.
         let out = d.join("out");
-        let o = Outputs::new(&out, Some(&input)).unwrap();
+        let o = Outputs::new(&out, Some(&input), "--retouch-out").unwrap();
         assert_ne!(o.fragment, o.preset);
         assert_eq!(std::fs::read_to_string(&input).unwrap(), "[tuning]\na4 = 442.0\n");
         std::fs::remove_dir_all(&d).unwrap();
@@ -1852,7 +2098,7 @@ mod tests {
         let out = d.join("out");
         std::fs::create_dir_all(&out).unwrap();
         std::fs::hard_link(&input, out.join(FRAGMENT)).unwrap();
-        let err = Outputs::new(&out, Some(&input)).err().expect("refused");
+        let err = Outputs::new(&out, Some(&input), "--retouch-out").err().expect("refused");
         assert!(err.contains("overwrite the input"), "{err}");
         assert_eq!(std::fs::read_to_string(&input).unwrap(), "[tuning]\na4 = 442.0\n");
         // Writing over a file that a third path links to: replaced as a
@@ -1935,9 +2181,9 @@ mod tests {
     }
 
     #[test]
-    fn strike_is_held_closer_below_the_top_octave() {
-        assert_eq!(Table::Strike.bounds(96), (-0.05, 0.05));
-        assert_eq!(Table::Strike.bounds(97), (-0.15, 0.15));
+    fn strike_moves_by_millimetres_on_every_key() {
+        assert_eq!(Table::Strike.bounds(60), (-2.0, 2.0));
+        assert_eq!(Table::Strike.bounds(108), (-2.0, 2.0));
         assert_eq!(Table::Voicing.bounds(60), (-0.5, 1.0));
         assert_eq!(Table::Unison.bounds(60), (-1.0, 2.0));
     }

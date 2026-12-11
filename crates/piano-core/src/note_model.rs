@@ -186,7 +186,8 @@ impl NoteModel {
         let low_gain: Option<(usize, Vec<f64>)> =
             low.map(|ld| (ld.n, ld.inputs.iter().map(|inp| inp.iter().zip(ld.key(note)).map(|(a, b)| a * b).sum()).collect()));
         let has_damper = note <= model.damper.highest_note;
-        let damper_at = model.damper.place_of(note, np.strike_pos, np.length);
+        // (Where the hammers hang: a hammer moved alone leaves its damper.)
+        let damper_at = model.damper.place_of(note, np.strike_hung, np.length);
         let wedge = model.damper.wedge(note);
         // The board's modes that move the bridge, below
         // `sympathetic.bridge_cut`'s cut: the key's own part comes through

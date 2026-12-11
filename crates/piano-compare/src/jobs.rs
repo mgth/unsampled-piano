@@ -135,7 +135,7 @@ fn worker(s: &Shared, render: bool) {
 
 fn do_render(s: &Shared, job: Job) -> Done {
     let spec = s.spec.as_ref().expect("render without a model");
-    let r = s.renderer.get_or_init(|| Renderer::new(spec));
+    let r = s.renderer.get_or_init(|| Renderer::new(&spec.model, spec.quality));
     let ch = if job.release { r.note_released(job.midi, job.velocity) } else { r.note(job.midi, job.velocity) };
     match model::write_wav(&job.path, &ch) {
         Ok(()) => Done::Rendered { job },

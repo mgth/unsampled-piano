@@ -133,6 +133,7 @@ pub fn run(
 ) -> eframe::Result {
     let mut ui = PianoUi::new(presets.clone());
     ui.add_preset_dirs(shipped);
+    ui.enable_passes();
     if let Some(p) = preset {
         ui.set_preset_name(&p);
     }

@@ -1,0 +1,15 @@
+[package]
+name = "piano-technician"
+description = "The technician's passes, shared by the compare tool and the player: the model's notes rendered offline as the compare tool hears them, their partials at the attack, and the pass that places the treble's hammers from them."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+piano-core.workspace = true
+piano-host.workspace = true
+piano-params.workspace = true
+piano-analysis.workspace = true
+libc = "0.2"

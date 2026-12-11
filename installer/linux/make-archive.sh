@@ -26,7 +26,10 @@ name="unsampled-piano-$version-linux-$(uname -m)"
 out="$target/linux/$name"
 
 if $build; then
-    cargo build --profile dist -p piano-play -p piano-plugin "$@"
+    # Apart: built together they would share one piano-ui, the player's,
+    # with its offline passes; the plugin is built without them.
+    cargo build --profile dist -p piano-play "$@"
+    cargo build --profile dist -p piano-plugin "$@"
 fi
 
 rm -rf "$out"

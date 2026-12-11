@@ -646,7 +646,7 @@ pub fn string(ui: &mut Ui, model: &PianoModel, lit: &[Part], path: &str, selecte
     let d = &model.damper;
     if *key <= d.highest_note {
         // Where the engine puts it (`behind_strike` behind the hammer).
-        let place = d.place_of(*key, n.strike_pos, n.length);
+        let place = d.place_of(*key, n.strike_hung, n.length);
         let xd = AGRAFFE_X + place as f32 * len_px;
         let w = (d.pad(*key) / n.length) as f32 * len_px;
         let w = w.max(3.0);
@@ -1214,7 +1214,7 @@ fn key_range(model: &PianoModel, path: &str) -> Option<(u8, u8)> {
         "losses.top_from" => (model.losses.top_from, 108),
         "losses.b2_top_from" => (model.losses.b2_top_from, 108),
         p if p.starts_with("damper.dodge") => (model.damper.dodge_from.clamp(21, 108), model.damper.dodge_until.clamp(model.damper.dodge_from.clamp(21, 108), 108)),
-        p if p.starts_with("frame.capo") || p.starts_with("frame.duplex") => (model.frame.capo_from.clamp(21, 108), 108),
+        p if p.starts_with("frame.capo") || p.starts_with("frame.duplex") => (model.frame.capo_lowest().min(108), 108),
         _ => return None,
     })
 }
