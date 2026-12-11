@@ -3704,12 +3704,14 @@ mod tests {
             assert!((2.9..=6.1).contains(&width), "piano {i}: the rim {width:.2} mm wide");
             assert!(narrow || (gap > 3.9 && width > 5.9), "piano {i}: the rim {width:.2} mm wide, {gap:.2} mm off the wall, with room for it");
             assert!((front - case_front).abs() < 0.0005, "piano {i}: the rim ends {:.2} mm from the plate's front edge", (front - case_front) * 1e3);
-            // The bar out to it and no further: its treble end, at its back
-            // (behind where the rim meets it), level with the rim's outer
-            // side.
-            let bar: Vec<_> = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.03 && p.0 > last_row && p.1 < out + 0.1).collect();
-            let back = bar.iter().map(|p| p.0).fold(f64::MIN, f64::max);
-            let bar_end = bar.iter().filter(|p| p.0 > back - 0.004).map(|p| p.1).fold(f64::MAX, f64::min);
+            // The bar out to it and no further: its back found over C8's
+            // strings, where any bar stands and the rim (outside them) does
+            // not; its treble end along that back, behind where the rim
+            // meets it, level with the rim's outer side.
+            let high = |p: &&(f64, f64, f64)| p.2 > PIN_BLOCK_TOP + 0.03 && p.0 > last_row;
+            let back = pts.iter().filter(high).filter(|p| (c8.1..c8.1 + 0.01).contains(&p.1)).map(|p| p.0).fold(f64::MIN, f64::max);
+            assert!(back > last_row, "piano {i}: no bar over C8's strings");
+            let bar_end = pts.iter().filter(high).filter(|p| p.0 > back - 0.004 && p.1 < c8.1 + 0.01).map(|p| p.1).fold(f64::MAX, f64::min);
             assert!((bar_end - out).abs() < 0.0005, "piano {i}: the bar ends {:.2} mm from the rim's outer side (inwards +)", (bar_end - out) * 1e3);
         }
     }
