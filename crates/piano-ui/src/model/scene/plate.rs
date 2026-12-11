@@ -131,8 +131,13 @@ const RIDGE_SHORT: f64 = 0.09;
 /// leave, where a case leaves little (their bushings and strings
 /// [`RIM_CLEAR`] clear): nearer the wall, down to [`RIM_GAP`], then
 /// narrower, down to [`RIM_MIN`], under which it is left out (the plate
-/// and the bar then carried out to [`WALL`] off the wall).
+/// and the bar then carried out to [`WALL`] off the wall, or nearer: see
+/// [`STRING_COVER`]).
 const RIM_GAP: f64 = 0.001;
+/// How far past C8's outer string the bar's end reaches at least, where
+/// there is no rim and the wall leaves little room (the capo bar's nose
+/// under it, the string borne all across).
+const STRING_COVER: f64 = 0.001;
 /// How far short of the plate's edge the bar's end turns square onto it (see
 /// [`out_to_edge`]).
 const RIM_SQUARE: f64 = 0.001;
@@ -597,9 +602,12 @@ pub(super) fn plate(b: &mut Builder, model: &PianoModel, sb: &SoundboardParams, 
     // The plate's edge along the treble wall, which it is carried out to
     // over the inner rim and the bar's treble end with it: the rim's outer
     // side, or without one (C8's pins too near the wall) [`WALL`] off the
-    // wall's face (a point on it, its direction, the way in, how far in).
+    // wall's face, nearer where the bar must still reach [`STRING_COVER`]
+    // past C8's outer string, down to [`RIM_GAP`] (a point on it, its
+    // direction, the way in, how far in).
     let edge = face.map(|(f0, u, n, _)| {
-        let d = rim.map_or(WALL, |r| r.4);
+        let outer = (c8.0 - f0.0) * n.0 + (c8.1 - f0.1) * n.1 - (model.note(108).strings.max(1) - 1) as f64 * unison_gap(model, 108) / 2.0;
+        let d = rim.map_or((outer - STRING_COVER).clamp(RIM_GAP, WALL), |r| r.4);
         ((f0.0 + n.0 * d, f0.1 + n.1 * d), u, n, d)
     });
     let under = |m: u8| ends[(m - 21) as usize].2 + BAR_OVER;
