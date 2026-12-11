@@ -17,9 +17,13 @@ egui = { workspace = true, features = ["default_fonts"] }
 # The instrument's 3D view on the GPU, through egui's own OpenGL painter
 # (the host must paint with egui_glow).
 egui_glow = { version = "0.37.0", default-features = false, optional = true }
+# The Technician page's passes that render the instrument offline (Even the
+# treble): for the standalone player, not inside a plugin's host.
+piano-technician = { workspace = true, optional = true }
 
 [features]
 gpu = ["dep:egui_glow"]
+passes = ["dep:piano-technician"]
 
 [dev-dependencies]
 eframe.workspace = true

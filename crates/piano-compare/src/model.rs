@@ -1,25 +1,14 @@
 //! The model's notes, rendered as the bench renders them: close microphones
 //! in a studio, played on the Disklavier's velocity scale, each note alone
 //! in a fresh engine. Renders are cached on disk by a hash of the full
-//! preset, of the engine's sources (build.rs) and of the rendering below,
-//! so a changed preset, engine or protocol renders again and an unchanged
-//! one never.
+//! preset, of the engine's sources (build.rs) and of the rendering
+//! ([`piano_technician::render`], [`PROTOCOL`]), so a changed preset, engine
+//! or protocol renders again and an unchanged one never.
 
-use piano_core::{instrument::Instrument, params::PianoModel, Engine, EngineConfig, Event, Quality, TimedEvent};
+use piano_core::{params::PianoModel, Quality};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-pub const SR: u32 = 48_000;
-/// Key held, then released: the measures stop at 3.3 s.
-pub const HOLD: f64 = 3.5;
-pub const TAIL: f64 = 0.5;
-/// The second protocol, for the release measures only: the key released
-/// 2 s after the note-on, as Liang's and MAPS's Disklavier notes are, and
-/// the render stopped once the 250 ms after it are in (with a margin to
-/// find the release).
-pub const RELEASE_HOLD: f64 = 2.0;
-pub const RELEASE_TAIL: f64 = 0.5;
-const BLOCK: usize = 128;
+pub use piano_technician::render::{Renderer, BLOCK, HOLD, RELEASE_HOLD, RELEASE_TAIL, SR, TAIL};
 /// Change it when `Renderer::note` renders differently.
 const PROTOCOL: u32 = 1;
 /// Change it when `Renderer::note_released` renders differently.
@@ -43,7 +32,10 @@ pub struct ModelSpec {
     pub release_dir: PathBuf,
 }
 
-/// An instrument as the bench hears it: [`LISTENING`] laid over it.
+/// An instrument as the bench hears it: [`LISTENING`] laid over it, as the
+/// offline benchmark lays it (tools/bench.py), the Simple page's macros
+/// kept. (The strike pass renders [`piano_technician::render::bench_model`],
+/// which leaves out the lid, space and touch.)
 pub fn with_listening(root: &Path, mut model: PianoModel) -> Result<PianoModel, String> {
     for l in LISTENING {
         model = piano_host::load_listening(&root.join(l), &model)?;
@@ -76,62 +68,6 @@ pub fn load(root: &Path, preset: Option<&Path>, quality: Quality, cache: &Path) 
     })
 }
 
-/// Builds the instrument once; each note gets a fresh engine on it.
-pub struct Renderer {
-    inst: Arc<Instrument>,
-    quality: Quality,
-}
-
-impl Renderer {
-    pub fn new(spec: &ModelSpec) -> Self {
-        Self::from_model(&spec.model, spec.quality)
-    }
-
-    /// The same for a model held in memory (a preset with retouched keys).
-    pub fn from_model(model: &PianoModel, quality: Quality) -> Self {
-        Self { inst: Arc::new(quality.instrument(model, SR as f64)), quality }
-    }
-
-    /// Stereo channels of one note, held [`HOLD`] s.
-    pub fn note(&self, midi: u8, velocity: u8) -> [Vec<f32>; 2] {
-        self.render(midi, velocity, HOLD, TAIL)
-    }
-
-    /// The same note released [`RELEASE_HOLD`] s after the note-on.
-    pub fn note_released(&self, midi: u8, velocity: u8) -> [Vec<f32>; 2] {
-        self.render(midi, velocity, RELEASE_HOLD, RELEASE_TAIL)
-    }
-
-    /// The first `secs` s of a note, the key still down: what a measure of
-    /// the attack alone needs (the retouch's loudness at the player).
-    pub fn note_start(&self, midi: u8, velocity: u8, secs: f64) -> [Vec<f32>; 2] {
-        self.render(midi, velocity, secs, 0.0)
-    }
-
-    fn render(&self, midi: u8, velocity: u8, hold: f64, tail: f64) -> [Vec<f32>; 2] {
-        let cfg = EngineConfig { sample_rate: SR as f64, max_block: BLOCK, quality: self.quality, ..Default::default() };
-        let mut engine = Engine::with_instrument(cfg, self.inst.clone());
-        let total = ((hold + tail) * SR as f64).ceil() as usize;
-        let frames = total.next_multiple_of(BLOCK);
-        let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
-        let off = (hold * SR as f64).round() as usize;
-        for (bi, (bl, br)) in l.chunks_mut(BLOCK).zip(r.chunks_mut(BLOCK)).enumerate() {
-            let start = bi * BLOCK;
-            let mut ev = Vec::new();
-            if start == 0 {
-                ev.push(TimedEvent { frame: 0, event: Event::NoteOn { note: midi, velocity } });
-            }
-            if (start..start + BLOCK).contains(&off) {
-                ev.push(TimedEvent { frame: (off - start) as u32, event: Event::NoteOff { note: midi, velocity: 64 } });
-            }
-            engine.process_stereo(&ev, bl, br);
-        }
-        l.truncate(total);
-        r.truncate(total);
-        [l, r]
-    }
-}
-
 pub fn write_wav(path: &Path, ch: &[Vec<f32>; 2]) -> Result<(), String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -145,4 +81,49 @@ pub fn write_wav(path: &Path, ch: &[Vec<f32>; 2]) -> Result<(), String> {
     }
     w.finalize().map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The player's button hears an instrument through the bench's
+    /// listening built into piano_technician; the compare tool reads the
+    /// same files from the repository: the same text. The two loaders then
+    /// differ on purpose: the compare tool lays the bench's files over the
+    /// preset and keeps whatever else of its listening they leave (as the
+    /// offline benchmark does), the strike pass's bench puts the whole
+    /// listening back to its own (the equaliser, the room, the Simple
+    /// page's lid, space and touch). On the shipped instruments the compare
+    /// tool's model is the preset with the built-in texts laid over it, and
+    /// the strike bench hears it as it hears the preset.
+    #[test]
+    fn the_bench_built_in_is_the_bench_read_from_its_files() {
+        use piano_technician::render::bench_model;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (path, text) in piano_technician::render::LISTENING {
+            assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), text, "{path}");
+        }
+        for f in std::fs::read_dir(root.join("presets/instruments/Concert grand")).unwrap() {
+            let f = f.unwrap().path();
+            if f.extension().is_some_and(|e| e == "toml") {
+                let m = piano_host::load_preset(&f).unwrap();
+                let built_in = piano_technician::render::LISTENING.iter().fold(m, |m, (_, text)| piano_host::overlay_preset(&m, text).unwrap());
+                assert!(with_listening(&root, m).unwrap() == built_in, "{}: the compare tool lays the bench's files", f.display());
+                assert!(bench_model(&with_listening(&root, m).unwrap()).unwrap() == bench_model(&m).unwrap(), "{}", f.display());
+            }
+        }
+        // A preset with its own listening beyond what the bench's files set.
+        let mut m = piano_host::load_preset(&root.join("presets/instruments/Concert grand/concert_grand.toml")).unwrap();
+        (m.macros.lid, m.macros.space, m.macros.touch) = (-1.0, 0.5, 1.0);
+        m.eq.high.gain_db = 3.0;
+        m.room.tail_gain = 2.0;
+        let bench = bench_model(&PianoModel::default()).unwrap();
+        let kept = with_listening(&root, m).unwrap();
+        assert_eq!((kept.macros.lid, kept.macros.space, kept.macros.touch), (-1.0, 0.5, 1.0), "the compare tool keeps the macros");
+        assert_eq!((kept.eq.high.gain_db, kept.room.tail_gain), (3.0, 2.0), "and the equaliser and room the files leave");
+        let left = bench_model(&m).unwrap();
+        assert_eq!((left.macros.lid, left.macros.space, left.macros.touch), (0.0, 0.0, 0.0), "the strike pass's bench leaves the macros out");
+        assert_eq!((left.eq.high.gain_db, left.room.tail_gain), (bench.eq.high.gain_db, bench.room.tail_gain), "and puts back its own equaliser and room");
+    }
 }

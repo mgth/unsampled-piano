@@ -19,16 +19,18 @@
 //!   attack judged as the retouch judges its measures (each key's departure
 //!   from its trend), one place chosen per key along the keyboard with a
 //!   penalty on the step from one key to the next, and a key keeps its place
-//!   only if a render with every key placed bears it out.
+//!   only if a render with every key placed bears it out
+//!   ([`piano_technician::strike`], which the player's button runs too).
 
 use crate::jobs::{low_priority, Cache};
 use crate::measure::PARTIAL_FLOOR_DB;
-use crate::model::Renderer;
-use crate::retouch::{self, chain_choice, choose_layers, export, fragment, median, quantise, write_all, Outputs, Table, Target};
-use crate::score::{self, Results};
+use crate::retouch::{self, choose_layers, export, fragment, median, quantise, write_all, Outputs, Table, Target};
+use crate::score;
 use crate::sources::{note_name, Source, HIGH, LAYERS, LOW};
-use piano_core::params::{KeyTable, PianoModel};
+use piano_core::params::PianoModel;
 use piano_core::Quality;
+use piano_technician::strike::{idx, treble, with_strike, Aim, Bench, Line, Notes, FLOOR_DB, TREBLE_FROM};
+use piano_technician::Progress;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -61,34 +63,8 @@ const TRUST_KEYS: usize = 6;
 /// A reference key's reading is kept when its layers, read apart, agree
 /// within this (mm, standard deviation).
 const AGREE_MM: f64 = 1.0;
-/// The treble, where hammers are placed by ear one by one.
-const TREBLE_FROM: u8 = 84;
-/// Trial places (mm from the law), the law itself among them; the key's
-/// own value is tried too.
-const GRID: [f64; 9] = [-2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0];
-/// The last octave, where a hammer is moved by a millimetre or so: from
-/// C7, its trials stay within this (mm). ±2 mm at C8 would be 1/24 to
-/// 1/10 of the string.
-const TOP_FROM: u8 = 96;
-const TOP_MM: f64 = 1.0;
-/// No trial puts a hammer nearer the agraffe than this share of the
-/// length: a real grand's nearest, its C8 hammer, strikes at 1/12 to 1/17
-/// (Conklin, docs/steinway_d_gaps.md). At C8 the trials keep within both.
-const NEAREST: f64 = 1.0 / 17.0;
-const FARTHEST_C8: f64 = 1.0 / 12.0;
-/// A balance residual is counted in floors of this (dB), at most `CLIP`.
-const FLOOR_DB: f64 = 3.0;
-const CLIP: f64 = 4.0;
-/// A trial pays this per mm, and must gain this beyond: against a place
-/// that buys nothing.
-const COST_PER_MM: f64 = 0.1;
-const GAIN: f64 = 0.3;
-/// A key keeps its place only if its cost falls by more than this.
-const KEEP: f64 = 0.05;
-/// Default weight of the step from one key to the next (`--strike-smooth`),
-/// in the cost's units per (step / 2 mm)²: hammers are placed one by one,
-/// less tied to their neighbours than a voicing.
-pub const SMOOTH: f64 = 0.5;
+/// Default weight of the step from one key to the next (`--strike-smooth`).
+pub use piano_technician::strike::SMOOTH;
 
 pub struct Options {
     /// Key of the reference set; `none` with `even`.
@@ -99,10 +75,6 @@ pub struct Options {
     pub smooth: f64,
     pub out: PathBuf,
     pub threads: usize,
-}
-
-fn idx(midi: u8) -> usize {
-    (midi - LOW) as usize
 }
 
 /// Partial levels kept for the comb: (rank, dB), those above the reading's floor.
@@ -251,156 +223,6 @@ fn rms(v: &[f64]) -> f64 {
     if v.is_empty() { f64::NAN } else { (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt() }
 }
 
-/// Partials 2 and 3 against the first at the attack (dB), of one note.
-/// A partial at the analysis's floor is not read: its true level lies
-/// anywhere below, and two of them would read as an exact tie.
-fn balance(a: &crate::measure::Analysis) -> [Option<f64>; 2] {
-    let p = |k: usize| a.partials.get(k).copied().flatten().filter(|&v| v > crate::measure::PARTIAL_FLOOR_DB).map(|v| v as f64);
-    let p1 = p(0);
-    [1, 2].map(|k| Some(p(k)? - p1?))
-}
-
-/// The model's strike points: of the law alone, as hung (the law with its
-/// spread) and as played (with the technician's table), per key.
-struct Line {
-    length_mm: [f64; 88],
-    beta_law: [f64; 88],
-    hung_mm: [f64; 88],
-    played_mm: [f64; 88],
-    /// The model as hung (its table flat), to place one hammer as played.
-    hung: PianoModel,
-}
-
-impl Line {
-    fn of(model: &PianoModel, quality: Quality) -> Self {
-        let played = quality.apply(model).with_macros();
-        let mut hung = played;
-        hung.technician.strike = KeyTable::FLAT;
-        let mut law = hung;
-        law.strike_ratio_spread = 0.0;
-        let mut l = Line { length_mm: [0.0; 88], beta_law: [0.0; 88], hung_mm: [0.0; 88], played_mm: [0.0; 88], hung };
-        for k in LOW..=HIGH {
-            let i = idx(k);
-            let (p, h, w) = (played.note(k), hung.note(k), law.note(k));
-            l.length_mm[i] = w.length * 1e3;
-            l.beta_law[i] = w.strike_pos;
-            l.hung_mm[i] = (h.strike_pos - w.strike_pos) * l.length_mm[i];
-            l.played_mm[i] = (p.strike_pos - w.strike_pos) * l.length_mm[i];
-        }
-        l
-    }
-
-    /// Key `k`'s strike point (share of its length) as played with its
-    /// hammer `mm` from the law: the felt's clearance of the capo included.
-    fn beta(&self, k: u8, mm: f64) -> f64 {
-        let mut m = self.hung;
-        m.technician.strike.set(k, mm);
-        m.note(k).strike_pos
-    }
-}
-
-struct Bench {
-    quality: Quality,
-    layers: Vec<u8>,
-    threads: usize,
-    renders: usize,
-}
-
-impl Bench {
-    fn render(&mut self, model: &PianoModel, keys: &[u8], what: &str) -> Results {
-        let t = Instant::now();
-        let r = Renderer::from_model(model, self.quality);
-        let res = score::render_notes(&r, keys, &self.layers, &[], self.threads);
-        self.renders += 1;
-        eprintln!("  render {}: {what}, {} notes in {:.0} s", self.renders, res.len(), t.elapsed().as_secs_f64());
-        res
-    }
-}
-
-/// Whether a place `mm` is one a technician could give key `k`: within the
-/// table's bounds (±1 mm from C7), and where the hammer then strikes as
-/// played (the felt's clearance of the capo included) never nearer the
-/// agraffe than 1/17, nor at C8 further than 1/12. The law itself (0) is
-/// judged the same way: a law outside them is reported, not followed.
-fn allowed(line: &Line, k: u8, mm: f64) -> bool {
-    let (lo, hi) = Table::Strike.bounds(k);
-    if mm < lo - 1e-9 || mm > hi + 1e-9 || (k >= TOP_FROM && mm.abs() > TOP_MM + 1e-9) {
-        return false;
-    }
-    let beta = line.beta(k, mm);
-    beta >= NEAREST - 1e-9 && (k < HIGH || beta <= FARTHEST_C8 + 1e-9)
-}
-
-fn with_strike(model: &PianoModel, x: &[f64; 88]) -> PianoModel {
-    let mut m = *model;
-    for k in LOW..=HIGH {
-        m.technician.strike.set(k, x[idx(k)]);
-    }
-    m
-}
-
-/// One balance residual of the treble: a key, a layer, partial 2 or 3.
-struct Row {
-    layer: u8,
-    which: usize,
-    model_trend: f64,
-    offset: f64,
-}
-
-/// The treble's cost at each key, in floors squared.
-struct Treble {
-    rows: BTreeMap<u8, Vec<Row>>,
-}
-
-impl Treble {
-    fn new(target: Target, model: &Results, reference: &Results, layers: &[u8], shared: &retouch::Keys) -> Self {
-        let series = |r: &Results, l: u8, w: usize| -> BTreeMap<u8, f64> { r.iter().filter(|((_, layer), _)| *layer == l).filter_map(|(&(k, _), a)| Some((k, balance(a)[w]?))).collect() };
-        let mut rows: BTreeMap<u8, Vec<Row>> = BTreeMap::new();
-        for &l in layers {
-            for w in 0..2 {
-                let (mut ms, mut rs) = (series(model, l, w), series(reference, l, w));
-                if target == Target::Match {
-                    // Both trends on the keys read on both sides at this
-                    // layer, so that a key missing on one side moves neither.
-                    ms.retain(|k, _| rs.contains_key(k));
-                    rs.retain(|k, _| ms.contains_key(k));
-                }
-                let (mt, rt) = (retouch::trend(&ms), retouch::trend(&rs));
-                for k in TREBLE_FROM..=HIGH {
-                    // (A key with no other within its trend's reach would be
-                    // its own trend: nothing to judge it against.)
-                    let alone = !ms.range(k.saturating_sub(retouch::SPAN as u8)..=k.saturating_add(retouch::SPAN as u8)).any(|(&j, _)| j != k);
-                    if shared.contains(&(k, l)) || !ms.contains_key(&k) || alone {
-                        continue;
-                    }
-                    let offset = match target {
-                        Target::Even => 0.0,
-                        Target::Match => match (rs.get(&k), rt.get(&k)) {
-                            (Some(v), Some(t)) => v - t,
-                            _ => continue,
-                        },
-                    };
-                    rows.entry(k).or_default().push(Row { layer: l, which: w, model_trend: mt[&k], offset });
-                }
-            }
-        }
-        rows.retain(|_, r| r.len() >= 2);
-        Self { rows }
-    }
-
-    fn cost(&self, k: u8, r: &Results) -> f64 {
-        self.rows.get(&k).map_or(0.0, |rows| {
-            rows.iter()
-                .map(|row| r.get(&(k, row.layer)).and_then(|a| balance(a)[row.which]).map_or(CLIP, |v| ((v - row.model_trend - row.offset) / FLOOR_DB).clamp(-CLIP, CLIP)).powi(2))
-                .sum()
-        })
-    }
-
-    fn keys(&self) -> Vec<u8> {
-        self.rows.keys().copied().collect()
-    }
-}
-
 pub fn run(
     mut sources: Vec<Source>,
     root: &Path,
@@ -442,12 +264,17 @@ pub fn run(
     let line = Line::of(model, quality);
     let x_in: [f64; 88] = std::array::from_fn(|i| model.technician.strike.at(LOW + i as u8));
     let mut x = x_in;
-    let mut bench = Bench { quality, layers: layers.clone(), threads: opts.threads, renders: 0 };
+    // Rendered as the player's button renders it (the bench's listening,
+    // touch and flat desk whatever the preset says).
+    let heard = piano_technician::render::bench_model(model)?;
+    let progress = Progress::default();
+    let mut bench = Bench { quality, layers: layers.clone(), threads: opts.threads, progress: &progress, renders: 0, log: true };
+    let recorded: Notes = recorded.iter().map(|(k, a)| (*k, a.partials.clone())).collect();
     eprintln!("strike: {} ({}), layers {}", opts.reference, opts.target.name(), lnames.join(", "));
     let all: Vec<u8> = (LOW..=HIGH).collect();
-    let base = bench.render(model, &all, "the model as it is, every key");
-    let notes_of = |r: &Results, k: u8| -> Vec<Vec<Option<f32>>> { layers.iter().filter(|&&l| !shared.contains(&(k, l))).filter_map(|&l| r.get(&(k, l)).map(|a| a.partials.clone())).collect() };
-    let read = |r: &Results, k: u8| -> Option<(f64, bool)> {
+    let base = bench.render(&heard, &all, "the model as it is, every key")?;
+    let notes_of = |r: &Notes, k: u8| -> Vec<Vec<Option<f32>>> { layers.iter().filter(|&&l| !shared.contains(&(k, l))).filter_map(|&l| r.get(&(k, l)).cloned()).collect() };
+    let read = |r: &Notes, k: u8| -> Option<(f64, bool)> {
         let n = notes_of(r, k);
         let refs: Vec<&[Option<f32>]> = n.iter().map(|v| v.as_slice()).collect();
         comb(&refs, line.beta_law[idx(k)], line.length_mm[idx(k)])
@@ -455,18 +282,18 @@ pub fn run(
     // A key's layers that read apart (enough partials), and its reading on
     // given layers alone: the model and the reference are compared on the
     // same (key, layer) pairs.
-    let readable = |r: &Results, k: u8| -> Vec<u8> {
+    let readable = |r: &Notes, k: u8| -> Vec<u8> {
         layers
             .iter()
             .copied()
             .filter(|&l| !shared.contains(&(k, l)))
-            .filter(|&l| r.get(&(k, l)).is_some_and(|a| comb(&[a.partials.as_slice()], line.beta_law[idx(k)], line.length_mm[idx(k)]).is_some()))
+            .filter(|&l| r.get(&(k, l)).is_some_and(|p| comb(&[p.as_slice()], line.beta_law[idx(k)], line.length_mm[idx(k)]).is_some()))
             .collect()
     };
     // (Every layer asked for read, or none: a layer that falls short of
     // enough partials is not silently left out of the pooled reading.)
-    let read_on = |r: &Results, k: u8, ls: &[u8]| -> Option<f64> {
-        let refs: Vec<&[Option<f32>]> = ls.iter().filter_map(|l| r.get(&(k, *l)).map(|a| a.partials.as_slice())).collect();
+    let read_on = |r: &Notes, k: u8, ls: &[u8]| -> Option<f64> {
+        let refs: Vec<&[Option<f32>]> = ls.iter().filter_map(|l| r.get(&(k, *l)).map(|p| p.as_slice())).collect();
         if refs.len() < ls.len() || refs.iter().any(|p| levels(p).len() < MIN_PARTIALS) {
             return None;
         }
@@ -599,7 +426,7 @@ pub fn run(
     // The comb read again on the model with the keys set: does it now follow?
     let mut closure = serde_json::Value::Null;
     if !set_comb.is_empty() {
-        let after = bench.render(&with_strike(model, &x), &comb_keys, "the comb's keys set");
+        let after = bench.render(&with_strike(&heard, &x), &comb_keys, "the comb's keys set")?;
         // Read on the same layers as before and as the reference: a key set
         // that no longer reads on them all cannot be judged, and the comb is
         // not kept.
@@ -636,92 +463,28 @@ pub fn run(
     }
 
     // The treble: trial places on every key, chosen along the keyboard.
-    let treble = Treble::new(opts.target, &base, &recorded, &layers, &shared);
-    let tk = treble.keys();
-    let mut treble_json = Vec::new();
-    let (mut before_t, mut after_t, mut moved) = (0.0, 0.0, 0);
-    if !tk.is_empty() {
-        let mut trials: Vec<(f64, Results)> = Vec::new();
-        for g in GRID {
-            let mut xg = x;
-            for &k in tk.iter().filter(|&&k| allowed(&line, k, g)) {
-                xg[idx(k)] = g;
-            }
-            // (At the law with every key already there: the base's renders.)
-            let r = if xg == x { base.iter().filter(|((k, _), _)| tk.contains(k)).map(|(key, a)| (*key, a.clone())).collect() } else { bench.render(&with_strike(model, &xg), &tk, &format!("treble at {g:+} mm")) };
-            trials.push((g, r));
-        }
-        let (lo, hi) = Table::Strike.bounds(TREBLE_FROM);
-        for &k in tk.iter().filter(|&&k| !allowed(&line, k, 0.0)) {
-            eprintln!(
-                "strike: the law puts {}'s hammer at 1/{:.1} of its string, outside a real grand's range: the law's business (strike_ratio, strike_ratio_top), not this pass's",
-                note_name(k),
-                1.0 / line.beta(k, 0.0)
-            );
-        }
-        // Where a candidate is not borne out: the key's own place, or where
-        // a technician could not have set it, the law, or the legal trial
-        // nearest it; a key with none of them stays as it is.
-        let fallback = |k: u8| {
-            let i = idx(k);
-            let mut near = GRID;
-            near.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
-            std::iter::once(x[i]).chain(near).find(|&g| allowed(&line, k, g)).unwrap_or(x[i])
-        };
-        let cost_at = |k: u8, g: f64| -> f64 {
-            if g == x[idx(k)] {
-                treble.cost(k, &base)
-            } else {
-                trials.iter().find(|t| t.0 == g).map_or(f64::INFINITY, |t| treble.cost(k, &t.1))
-            }
-        };
-        // A key's own place is a candidate only where a technician could
-        // give it (set by hand beyond the bounds, it is not kept).
-        let chain: Vec<(usize, Vec<(f64, f64)>)> = tk
-            .iter()
-            .filter_map(|&k| {
-                let i = idx(k);
-                let mut c = Vec::new();
-                if allowed(&line, k, x[i]) {
-                    c.push((x[i], treble.cost(k, &base) + COST_PER_MM * x[i].abs()));
-                }
-                c.extend(trials.iter().filter(|(g, _)| *g != x[i] && allowed(&line, k, *g)).map(|(g, r)| (*g, treble.cost(k, r) + COST_PER_MM * g.abs() + GAIN)));
-                (!c.is_empty()).then_some((i, c))
-            })
-            .collect();
-        let pick = chain_choice(&chain, opts.smooth, 0.5 * (hi - lo));
-        let mut cand = x;
-        for (c, &j) in chain.iter().zip(&pick) {
-            cand[c.0] = c.1[j].0;
-        }
-        let mut final_r = None;
-        if cand != x {
-            let r = bench.render(&with_strike(model, &cand), &tk, "treble, candidate");
-            let mut kept = cand;
-            for &k in &tk {
-                let i = idx(k);
-                let fb = fallback(k);
-                if cand[i] != fb && treble.cost(k, &r) >= cost_at(k, fb) - KEEP {
-                    kept[i] = fb;
-                }
-            }
-            final_r = Some(if kept == cand { r } else { bench.render(&with_strike(model, &kept), &tk, "treble, kept") });
-            x = kept;
-        }
-        let fin = final_r.as_ref().unwrap_or(&base);
-        for &k in &tk {
-            let i = idx(k);
-            let (b, a) = (treble.cost(k, &base), treble.cost(k, fin));
-            before_t += b;
-            after_t += a;
-            if x[i] != x_in[i] {
-                moved += 1;
-            }
-            let tried: Vec<serde_json::Value> = trials.iter().filter(|(g, _)| allowed(&line, k, *g)).map(|(g, r)| json!({ "mm": g, "cost": treble.cost(k, r) })).collect();
-            treble_json.push(json!({ "key": note_name(k), "midi": k, "mm": x[i], "cost_before": b, "cost_after": a, "trials": tried }));
-        }
-        eprintln!("strike: treble, {} keys judged, {moved} moved; cost {before_t:.0} -> {after_t:.0}", tk.len());
+    let aim = match opts.target {
+        Target::Even => Aim::Even,
+        Target::Match => Aim::Match(&recorded),
+    };
+    let placed = treble(&mut bench, &heard, &base, aim, &shared, x, opts.smooth)?;
+    x = placed.x;
+    let (before_t, after_t, moved) = (placed.cost_before, placed.cost_after, placed.moved);
+    let treble_json: Vec<serde_json::Value> = placed
+        .keys
+        .iter()
+        .map(|p| {
+            let tried: Vec<serde_json::Value> = p.trials.iter().map(|(g, c)| json!({ "mm": g, "cost": c })).collect();
+            json!({ "key": note_name(p.midi), "midi": p.midi, "mm": p.mm, "cost_before": p.cost_before, "cost_after": p.cost_after, "trials": tried })
+        })
+        .collect();
+    for &(k, beta) in &placed.law_outside {
+        eprintln!("strike: the law puts {}'s hammer at 1/{:.1} of its string, outside a real grand's range: the law's business (strike_ratio, strike_ratio_top), not this pass's", note_name(k), 1.0 / beta);
     }
+    if !placed.keys.is_empty() {
+        eprintln!("strike: treble, {} keys judged, {moved} moved; cost {before_t:.0} -> {after_t:.0}", placed.keys.len());
+    }
+    let tk = &placed.keys;
 
     if opts.target == Target::Match && !comb_evidence && tk.is_empty() {
         return Err(format!(
@@ -895,36 +658,6 @@ mod tests {
         assert!(comb(&[n.as_slice()], 0.12, 1000.0).is_none());
     }
 
-    /// A place stays where a technician could put the hammer: within the
-    /// table's ±2 mm, ±1 mm from C7, and C8 as played (the felt's clearance
-    /// included) within a real grand's 1/12 to 1/17.
-    #[test]
-    fn the_trials_keep_a_real_grands_range() {
-        let model = PianoModel::default();
-        let line = Line::of(&model, Quality::Full);
-        for k in TREBLE_FROM..=HIGH {
-            assert!(allowed(&line, k, 0.0), "the default law at {k}");
-        }
-        for g in GRID {
-            assert_eq!(allowed(&line, 97, g), g.abs() <= TOP_MM, "{g} mm at C#7");
-            if allowed(&line, HIGH, g) {
-                let b = line.beta(HIGH, g);
-                assert!((NEAREST - 1e-9..=FARTHEST_C8 + 1e-9).contains(&b), "{g} mm at C8: 1/{:.1}", 1.0 / b);
-            }
-        }
-        assert!(!allowed(&line, 100, 2.0) && allowed(&line, 90, 2.0));
-        assert!(!allowed(&line, 84, 3.0) && !allowed(&line, 84, -2.5), "beyond the table's bounds below C7");
-        // A felt wide enough to push C8's contact off the capo: the trial is
-        // judged where it then strikes.
-        let mut wide = model;
-        wide.contact_width_scale = 2.5;
-        let line = Line::of(&wide, Quality::Full);
-        for g in GRID.into_iter().filter(|&g| g != 0.0) {
-            let b = line.beta(HIGH, g);
-            assert_eq!(allowed(&line, HIGH, g), (NEAREST - 1e-9..=FARTHEST_C8 + 1e-9).contains(&b) && g.abs() <= TOP_MM, "{g} mm at C8 with a wide felt: 1/{:.1}", 1.0 / b);
-        }
-    }
-
     /// A preset already matched stays as it is, though the reference reads
     /// only every other key: both trends are taken on the keys read on both.
     #[test]
@@ -971,16 +704,6 @@ mod tests {
         let (kept, rec) = as_fitted_check(&read, &truth, keys);
         assert!(kept.is_empty(), "{kept:?}");
         assert!(rec.iter().any(|r| r["trusted"] == false));
-    }
-
-    /// A partial at the analysis's floor gives no balance: two of them would
-    /// read as an exact tie whatever their true levels.
-    #[test]
-    fn a_floored_partial_gives_no_balance() {
-        let floor = crate::measure::PARTIAL_FLOOR_DB;
-        let a = |p: Vec<Option<f32>>| crate::measure::Analysis { values: Vec::new(), partials: p, level_db: None };
-        assert_eq!(balance(&a(vec![Some(0.0), Some(-20.0), Some(floor)])), [Some(-20.0), None]);
-        assert_eq!(balance(&a(vec![Some(0.0), Some(floor), Some(-30.0)])), [None, Some(-30.0)]);
     }
 
     /// A key whose comb already matches keeps its stored value, between

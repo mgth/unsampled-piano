@@ -15,6 +15,8 @@ const LOWEST: u8 = 21;
 const HIGHEST: u8 = 108;
 /// Velocity of the Play button.
 const PLAY_VELOCITY: u8 = 80;
+/// Ticks of the values a pass is still looking for.
+pub(crate) const PENDING: Color32 = Color32::from_rgb(235, 140, 30);
 
 pub struct TechView {
     /// Picks the key last struck on the keyboard.
@@ -27,11 +29,24 @@ pub struct TechView {
     pub about: Option<usize>,
     /// Drawn this frame: a key the Play button holds is let go otherwise.
     drawn: bool,
+    /// Shows the passes that render offline (the player, not a plugin).
+    pub passes: bool,
+    #[cfg(feature = "passes")]
+    even: crate::even::EvenPass,
 }
 
 impl Default for TechView {
     fn default() -> Self {
-        Self { follow: true, down: [false; 128], playing: None, about: None, drawn: false }
+        Self {
+            follow: true,
+            down: [false; 128],
+            playing: None,
+            about: None,
+            drawn: false,
+            passes: false,
+            #[cfg(feature = "passes")]
+            even: Default::default(),
+        }
     }
 }
 
@@ -137,7 +152,12 @@ impl TechView {
                 }
                 ui.label(RichText::new(if set == 0 { "the law on every key".to_string() } else { format!("{set} of 88 keys set") }).weak());
             });
-            if let Some(n) = strip(ui, t, model, note, width) {
+            // A pass running on this table: the places as they stand.
+            #[cfg(feature = "passes")]
+            let pending = if self.passes && t.name == "strike" { self.even.places() } else { Vec::new() };
+            #[cfg(not(feature = "passes"))]
+            let pending = Vec::new();
+            if let Some(n) = strip(ui, t, model, note, width, &pending) {
                 *key = Some(n);
             }
             // The key's value.
@@ -173,8 +193,21 @@ impl TechView {
                     self.about = Some(i);
                 }
             });
+            #[cfg(feature = "passes")]
+            if self.passes && t.name == "strike" {
+                self.even.show(ui, control, model);
+            }
             ui.add_space(10.0);
         }
+    }
+
+    /// Sets what a pass that has just ended found, whatever page is shown:
+    /// called every frame before the frame's model is taken.
+    pub fn finish_passes(&mut self, control: &mut dyn PianoControl) {
+        #[cfg(feature = "passes")]
+        self.even.finish(control);
+        #[cfg(not(feature = "passes"))]
+        let _ = control;
     }
 
     /// Lets go of the key the Play button holds.
@@ -217,8 +250,10 @@ pub fn about(ui: &mut Ui, i: usize, model: &PianoModel, key: Option<u8>) {
 }
 
 /// One table across the keyboard, bars from the law (0 %) to each key's
-/// value, the key edited outlined. Returns the key clicked or dragged over.
-fn strip(ui: &mut Ui, t: &piano_params::KeyTable, model: &PianoModel, note: u8, width: f32) -> Option<u8> {
+/// value, the key edited outlined; `pending`: values a pass is still
+/// looking for (key, value), drawn as ticks over the bars. Returns the key
+/// clicked or dragged over.
+fn strip(ui: &mut Ui, t: &piano_params::KeyTable, model: &PianoModel, note: u8, width: f32, pending: &[(u8, f64)]) -> Option<u8> {
     let table = t.table(model);
     let (resp, painter) = ui.allocate_painter(Vec2::new(width, 74.0), Sense::click_and_drag());
     let rect = resp.rect;
@@ -260,6 +295,10 @@ fn strip(ui: &mut Ui, t: &piano_params::KeyTable, model: &PianoModel, note: u8, 
         }
     }
     painter.line_segment([Pos2::new(bars.left(), zero), Pos2::new(bars.right(), zero)], Stroke::new(1.0, weak));
+    for &(n, v) in pending.iter().filter(|(n, _)| (LOWEST..=HIGHEST).contains(n)) {
+        let y = y_of(v);
+        painter.rect_filled(Rect::from_min_max(Pos2::new(x_of(n), y - 1.5), Pos2::new(x_of(n) + w, y + 1.5)), 0.0, PENDING);
+    }
     let font = egui::FontId::proportional(9.0);
     painter.text(Pos2::new(rect.left() + 3.0, bars.top()), egui::Align2::LEFT_TOP, t.format(t.max), font.clone(), weak);
     painter.text(Pos2::new(rect.left() + 3.0, zero), egui::Align2::LEFT_CENTER, "0", font.clone(), weak);

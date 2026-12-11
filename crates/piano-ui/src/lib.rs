@@ -11,6 +11,8 @@ pub mod shot;
 mod simple;
 mod sketches;
 mod technician;
+#[cfg(feature = "passes")]
+mod even;
 mod widgets;
 mod wheel;
 
@@ -227,6 +229,14 @@ impl PianoUi {
         self.model.enable_gpu();
     }
 
+    /// Shows the Technician page's passes that render the instrument
+    /// offline for minutes (Even the treble): the standalone player, where
+    /// the processors are the player's own, not a plugin in a host.
+    #[cfg(feature = "passes")]
+    pub fn enable_passes(&mut self) {
+        self.tech.passes = true;
+    }
+
     /// Adds the host's page, listed after the others.
     pub fn set_host_page(&mut self, page: Box<dyn HostPage>) {
         self.host_page = Some(page);
@@ -353,6 +363,9 @@ impl PianoUi {
 
     /// Draws the whole interface into `ui` (the window's root).
     pub fn show(&mut self, ui: &mut Ui, control: &mut dyn PianoControl) {
+        // A pass over sets its places before the frame's model is taken,
+        // whatever page is shown.
+        self.tech.finish_passes(control);
         let model = control.model();
         let status = control.status();
         if status.rebuilding {

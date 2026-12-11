@@ -95,8 +95,9 @@ const CALIBRATION_SPL: f64 = 83.4;
 /// reads its noise at one key must not decide alone. A measure the model
 /// loses (a line fallen under its noise) counts as this far.
 const CLIP: f64 = 4.0;
-/// Half-width of the running median of the trend, keys.
-pub(crate) const SPAN: usize = 5;
+/// The trend along the keyboard and the choice along it, shared with the
+/// strike point's pass and the player (piano_technician::keyboard).
+pub(crate) use piano_technician::keyboard::{chain_choice, median, trend, SPAN};
 /// A key is fitted when it has this many residuals over its layers and
 /// measures.
 const MIN_ROWS: usize = 6;
@@ -314,7 +315,7 @@ fn loud_window(ch: &[Vec<f32>; 2], sr: f64) -> [Vec<f64>; 2] {
 /// its C4-B5 at ff read [`CALIBRATION_SPL`] (the median of the keys), and
 /// the number of attacks rendered for it.
 fn calibrate(player: &PianoModel, quality: Quality, threads: usize) -> (f64, usize) {
-    let r = Renderer::from_model(player, quality);
+    let r = Renderer::new(player, quality);
     let sr = f64::from(crate::model::SR);
     let ff = LAYERS.iter().find(|x| x.0 == 13).map_or(100, |x| x.2);
     let keys: Vec<u8> = (60..=83).collect();
@@ -331,7 +332,7 @@ fn calibrate(player: &PianoModel, quality: Quality, threads: usize) -> (f64, usi
 /// The loudness of `keys` at `layers`, at the player, in floors: the mean
 /// of the two ears' loudness (sones), as a level (phons).
 fn loudness_notes(player: &PianoModel, quality: Quality, pa: f64, keys: &[u8], layers: &[u8], threads: usize) -> Vec<((u8, u8), f64)> {
-    let r = Renderer::from_model(player, quality);
+    let r = Renderer::new(player, quality);
     let sr = f64::from(crate::model::SR);
     let notes: Vec<(u8, u8, u8)> = keys.iter().flat_map(|&k| LAYERS.iter().filter(|x| layers.contains(&x.0)).map(move |x| (k, x.0, x.2))).collect();
     score::parallel(&notes, threads, |&(k, l, v)| {
@@ -339,29 +340,6 @@ fn loudness_notes(player: &PianoModel, quality: Quality, pa: f64, keys: &[u8], l
         let n = w.iter().map(|c| crate::loudness::sones(&c.iter().map(|x| x * pa).collect::<Vec<_>>(), sr)).sum::<f64>() / 2.0;
         ((k, l), crate::loudness::phons(n) / LOUD_FLOOR)
     })
-}
-
-pub(crate) fn median(mut v: Vec<f64>) -> Option<f64> {
-    if v.is_empty() {
-        return None;
-    }
-    v.sort_by(f64::total_cmp);
-    let n = v.len();
-    Some(if n % 2 == 1 { v[n / 2] } else { 0.5 * (v[n / 2 - 1] + v[n / 2]) })
-}
-
-/// A measure's smooth trend along the keyboard: at each key, the median of
-/// the keys within [`SPAN`] that have the measure, the key itself left out
-/// (a key's own oddity must not pull its trend); the value itself where no
-/// neighbour has one, which leaves it no residual.
-pub fn trend(series: &BTreeMap<u8, f64>) -> BTreeMap<u8, f64> {
-    series
-        .iter()
-        .map(|(&m, &v)| {
-            let near: Vec<f64> = series.range(m.saturating_sub(SPAN as u8)..=m.saturating_add(SPAN as u8)).filter(|&(&n, _)| n != m).map(|(_, &x)| x).collect();
-            (m, median(near).unwrap_or(v))
-        })
-        .collect()
 }
 
 /// The trends of every (layer, measure) of a set of measures.
@@ -548,43 +526,6 @@ impl Linear {
     }
 }
 
-/// One choice per fitted key among (value, cost), minimising the costs plus
-/// `smooth` · ((v_k − v_next) / scale)² / gap between consecutive fitted
-/// keys `gap` keys apart (what a line through the keys between them would
-/// pay): dynamic programming along the keyboard. Returns the chosen index
-/// per entry of `keys`.
-pub(crate) fn chain_choice(keys: &[(usize, Vec<(f64, f64)>)], smooth: f64, scale: f64) -> Vec<usize> {
-    if keys.is_empty() {
-        return Vec::new();
-    }
-    let mut best: Vec<f64> = keys[0].1.iter().map(|c| c.1).collect();
-    let mut from: Vec<Vec<usize>> = vec![vec![0; keys[0].1.len()]];
-    for w in 1..keys.len() {
-        let gap = (keys[w].0 - keys[w - 1].0).max(1) as f64;
-        let (prev, cur) = (&keys[w - 1].1, &keys[w].1);
-        let mut next = Vec::with_capacity(cur.len());
-        let mut arg = Vec::with_capacity(cur.len());
-        for &(v, c) in cur {
-            let (j, b) = prev
-                .iter()
-                .enumerate()
-                .map(|(j, &(pv, _))| (j, best[j] + smooth * ((v - pv) / scale).powi(2) / gap))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .unwrap();
-            next.push(c + b);
-            arg.push(j);
-        }
-        best = next;
-        from.push(arg);
-    }
-    let mut out = vec![0; keys.len()];
-    out[keys.len() - 1] = best.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
-    for w in (1..keys.len()).rev() {
-        out[w - 1] = from[w][out[w]];
-    }
-    out
-}
-
 /// The keys without data get the line between their nearest fitted keys
 /// (the nearest one's value beyond the last), within the bounds, in the
 /// tables retouched only: the others keep every value as it came in.
@@ -694,7 +635,7 @@ impl Bench {
 impl Measurer for Bench {
     fn measure(&mut self, x: &Values, keys: &[u8], what: &str) -> Meas {
         let t = Instant::now();
-        let r = Renderer::from_model(&self.model(x), self.quality);
+        let r = Renderer::new(&self.model(x), self.quality);
         let res: Results = score::render_notes(&r, keys, &self.layers, &[], self.threads);
         let loud = loudness_notes(&with_tables(&self.player, x), self.quality, self.pa, keys, &LOUD_LAYERS, self.threads);
         self.renders += 1;
@@ -709,7 +650,7 @@ impl Measurer for Bench {
         let done = Mutex::new(Vec::new());
         score::parallel(&(0..items.len()).collect::<Vec<_>>(), self.threads, |&j| {
             let (k, x) = &items[j];
-            let r = Renderer::from_model(&with_tables(&base, x), quality);
+            let r = Renderer::new(&with_tables(&base, x), quality);
             let res = score::render_notes(&r, &[*k], &layers, &[], 1);
             let loud = loudness_notes(&with_tables(&player, x), quality, pa, &[*k], &LOUD_LAYERS, 1);
             let n = res.len() + loud.len();
