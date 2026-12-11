@@ -3533,6 +3533,35 @@ mod tests {
             assert!((2.9..=6.1).contains(&width), "piano {i}: the rim {width:.2} mm wide");
             assert!(narrow || (gap > 3.9 && width > 5.9), "piano {i}: the rim {width:.2} mm wide, {gap:.2} mm off the wall, with room for it");
             assert!((front - case_front).abs() < 0.0005, "piano {i}: the rim ends {:.2} mm from the plate's front edge", (front - case_front) * 1e3);
+            // No ridge past C8's strings any more: nothing raised between
+            // them and the rim among the pins.
+            let stray: Vec<_> = pts.iter().filter(|p| p.2 > PIN_BLOCK_TOP + 0.002 && p.0 > case_front && p.0 < last_row && p.1 > inn + 0.001 && p.1 < c8.1 - 0.005).collect();
+            assert!(stray.is_empty(), "piano {i}: iron raised between the rim and C8's strings, at {:?}", stray[0]);
+            // The plate carried out over the inner rim: its top, flush
+            // with the pin block's, between the pin block's edge and the
+            // rim, from the plate's front edge to among the last pins.
+            let flat: Vec<[(f64, f64); 3]> = s
+                .tris
+                .chunks(3)
+                .filter(|t| t.iter().all(|v| v.color == iron && (v.pos[2] as f64 - PIN_BLOCK_TOP).abs() < 0.002) && t.iter().map(|v| v.pos[2]).fold(f32::MIN, f32::max) - t.iter().map(|v| v.pos[2]).fold(f32::MAX, f32::min) < 1e-5)
+                .map(|t| [0, 1, 2].map(|k| (t[k].pos[1] as f64, -t[k].pos[0] as f64)))
+                .collect();
+            let covered = |q: (f64, f64)| {
+                flat.iter().any(|t| {
+                    let d = (t[1].0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (t[1].1 - t[0].1);
+                    let b1 = ((q.0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (q.1 - t[0].1)) / d;
+                    let b2 = ((t[1].0 - t[0].0) * (q.1 - t[0].1) - (q.0 - t[0].0) * (t[1].1 - t[0].1)) / d;
+                    d.abs() > 1e-12 && b1 >= -1e-9 && b2 >= -1e-9 && b1 + b2 <= 1.0 + 1e-9
+                })
+            };
+            let edge = face + rim_inner(&m, false);
+            for k in 0..=8 {
+                let x = case_front + 0.002 + (last_row - case_front - 0.002) * k as f64 / 8.0;
+                for j in 0..=8 {
+                    let y = inn + 0.0005 + (edge - inn - 0.001) * j as f64 / 8.0;
+                    assert!(edge < inn + 0.001 || covered((x, y)), "piano {i}: no plate over the inner rim at {:?}", (x, y));
+                }
+            }
             // The bar out to it and no further: its back found over C8's
             // strings, where any bar stands and the rim (outside them) does
             // not; its treble end along that back, behind where the rim
