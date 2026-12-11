@@ -89,9 +89,13 @@ mod tests {
 
     /// The player's button hears an instrument through the bench's
     /// listening built into piano_technician; the compare tool reads the
-    /// same files from the repository. Equal on the shipped instruments.
+    /// same files from the repository. Equal on the shipped instruments,
+    /// but for the Simple page's lid, space and touch: the compare tool
+    /// keeps them, as the offline benchmark does; the strike pass's bench
+    /// leaves them out.
     #[test]
     fn the_bench_built_in_is_the_bench_read_from_its_files() {
+        use piano_technician::render::{bench_model, without_listening_macros};
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for (path, text) in piano_technician::render::LISTENING {
             assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), text, "{path}");
@@ -100,8 +104,14 @@ mod tests {
             let f = f.unwrap().path();
             if f.extension().is_some_and(|e| e == "toml") {
                 let m = piano_host::load_preset(&f).unwrap();
-                assert!(with_listening(&root, m).unwrap() == piano_technician::render::bench_model(&m).unwrap(), "{}", f.display());
+                assert!(without_listening_macros(with_listening(&root, m).unwrap()) == bench_model(&m).unwrap(), "{}", f.display());
             }
         }
+        let mut m = piano_host::load_preset(&root.join("presets/instruments/Concert grand/concert_grand.toml")).unwrap();
+        (m.macros.lid, m.macros.space, m.macros.touch) = (-1.0, 0.5, 1.0);
+        let kept = with_listening(&root, m).unwrap().macros;
+        assert_eq!((kept.lid, kept.space, kept.touch), (-1.0, 0.5, 1.0), "the compare tool keeps them");
+        let left = bench_model(&m).unwrap().macros;
+        assert_eq!((left.lid, left.space, left.touch), (0.0, 0.0, 0.0), "the strike pass's bench leaves them out");
     }
 }

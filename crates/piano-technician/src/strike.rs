@@ -367,12 +367,21 @@ fn notes_expected(base_keys: usize, layers: usize) -> usize {
 
 /// What [`even_treble`] hears of an instrument, to tell whether two
 /// instruments get the same places: the instrument as the bench hears it
-/// ([`bench_model`]) less what plays no part in its renders. The per-key
-/// tables are kept at the keys it renders (C6 less the trend's five keys,
-/// to C8), the strike table only below C6 (the treble's places are what
-/// the pass sets); the unison's also at the undamped keys, whose strings
-/// answer the notes rendered. The host's limiter (not in the renders) and
-/// the una corda (never pressed) are left out.
+/// ([`bench_model`]) less what plays no part in its renders, which are
+/// single notes from C6 less the trend's five keys to C8, struck and held,
+/// measured at the attack.
+/// - The per-key tables are kept at the keys rendered, the strike table
+///   only below C6 (the treble's places are what the pass sets); the
+///   unison's also at the undamped keys while the strings answer each
+///   other (sympathetic resonance on).
+/// - Left out, as no event of the bench sets them off: the pedals (una
+///   corda, half-blow, practice mute, the sustain pedal's travel and
+///   knock), a re-strike's repetition, and the host's limiter (not in the
+///   renders).
+/// - Left out as acting below the keys rendered: the bass hammers' laws
+///   (hardness slope, felt exponent and core depth below C4).
+/// - Left out as acting after the attack measured: the Simple page's note
+///   endings (the dampers' landing at the release).
 pub fn even_inputs(model: &PianoModel) -> Result<PianoModel, String> {
     let mut m = bench_model(model)?;
     let d = PianoModel::default();
@@ -380,7 +389,19 @@ pub fn even_inputs(model: &PianoModel) -> Result<PianoModel, String> {
     m.limiter_ceiling_db = d.limiter_ceiling_db;
     m.una_corda_softening = d.una_corda_softening;
     m.una_corda_shift = d.una_corda_shift;
-    let free = m.with_macros().damper.highest_note.saturating_add(1);
+    m.half_blow = d.half_blow;
+    m.mute_felt = d.mute_felt;
+    m.repetition_time = d.repetition_time;
+    m.repetition_floor = d.repetition_floor;
+    m.damper.pedal_free = d.damper.pedal_free;
+    m.damper.pedal_contact = d.damper.pedal_contact;
+    m.damper.pedal_curve = d.damper.pedal_curve;
+    m.noise.pedal = d.noise.pedal;
+    m.hardness_slope_bass = d.hardness_slope_bass;
+    m.p_bass = d.p_bass;
+    m.core_depth_bass = d.core_depth_bass;
+    m.macros.release = d.macros.release;
+    let free = if m.sympathetic.enabled { m.with_macros().damper.highest_note.saturating_add(1) } else { HIGH + 1 };
     let rendered = |k: u8| (TREBLE_FROM - SPAN as u8..=HIGH).contains(&k);
     let t = &mut m.technician;
     for k in LOW..=HIGH {
@@ -449,7 +470,17 @@ mod tests {
         m.limiter = 0.0;
         m.limiter_ceiling_db = -6.0;
         m.una_corda_softening = 0.2;
-        assert!(same(&m), "C4's tables, the limiter, the una corda");
+        m.half_blow = 0.3;
+        m.mute_felt = 4.0;
+        m.repetition_time = 0.1;
+        m.repetition_floor = 0.5;
+        m.damper.pedal_free = 0.5;
+        m.noise.pedal = 2.0;
+        m.hardness_slope_bass = 0.1;
+        m.p_bass = 1.0;
+        m.core_depth_bass = 3.0;
+        m.macros.release = 1.0;
+        assert!(same(&m), "C4's tables, the limiter, the pedals, the repetition, the bass hammers, the note endings");
         // Inputs it does.
         let mut c6 = base;
         c6.technician.voicing.set(TREBLE_FROM, 0.1);
@@ -460,6 +491,10 @@ mod tests {
         let (lower, mut detuned) = (ringing, ringing);
         detuned.technician.unison.set(TREBLE_FROM - SPAN as u8 - 2, 0.5);
         assert!(even_inputs(&lower).unwrap() != even_inputs(&detuned).unwrap(), "an undamped string's unison, below the keys rendered");
+        let (mut lower, mut detuned) = (lower, detuned);
+        lower.sympathetic.enabled = false;
+        detuned.sympathetic.enabled = false;
+        assert!(even_inputs(&lower).unwrap() == even_inputs(&detuned).unwrap(), "not while the strings do not answer");
         assert!(free > TREBLE_FROM - SPAN as u8, "the default's undamped strings are all rendered");
     }
 
