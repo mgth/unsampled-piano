@@ -35,13 +35,25 @@ pub const LISTENING: [(&str, &str); 3] = [
     ("archive/presets/touch/disklavier_playback.toml", include_str!("../../../archive/presets/touch/disklavier_playback.toml")),
 ];
 
+/// The Simple page's macros that belong to the listening and the touch,
+/// not to the piano (the lid, the room's level, the spread of hammer
+/// speeds), put back to none: the bench sets those itself. The others
+/// (tone, sustain, size…) are the instrument's and stay.
+pub fn without_listening_macros(mut m: PianoModel) -> PianoModel {
+    m.macros.lid = 0.0;
+    m.macros.space = 0.0;
+    m.macros.touch = 0.0;
+    m
+}
+
 /// An instrument as the bench hears it, whatever listening it was played
 /// with: its microphones, lid, room, touch and output equaliser put back to
-/// the default ones, then [`LISTENING`] laid over it. A hammer's place is
-/// the piano's: it must not depend on where one listens from.
+/// the default ones (the Simple page's lid, space and touch included), then
+/// [`LISTENING`] laid over it. A hammer's place is the piano's: it must not
+/// depend on where one listens from.
 pub fn bench_model(model: &PianoModel) -> Result<PianoModel, String> {
     let default = PianoModel::default();
-    let mut m = piano_host::with_listening(model, &default);
+    let mut m = without_listening_macros(piano_host::with_listening(model, &default));
     m.velocity = default.velocity;
     m.eq = default.eq;
     for (path, text) in LISTENING {
@@ -105,8 +117,18 @@ mod tests {
         played.velocity.curve = 1.3;
         played.eq.enabled = 1.0 - plain.eq.enabled;
         played.room.enabled = !plain.room.enabled;
+        played.macros.lid = -1.0;
+        played.macros.space = 1.0;
+        played.macros.touch = 1.0;
         let heard = bench_model(&played).unwrap();
         assert!(heard == plain, "listening, touch and desk are the bench's");
+        // As the instrument is built: the macros applied.
+        let (h, p) = (heard.with_macros(), plain.with_macros());
+        assert!(h == p, "the Simple page's lid, space and touch too");
+        assert_eq!(h.velocity.hammer_speed(100), p.velocity.hammer_speed(100));
+        // The instrument's own macros stay.
+        played.macros.tone = 0.5;
+        assert_eq!(bench_model(&played).unwrap().macros.tone, 0.5);
         assert_eq!(plain.velocity.vmax, 4.4, "the Disklavier's velocity scale");
         assert!(bench_model(&plain).unwrap() == plain, "laid twice, the same");
     }

@@ -32,8 +32,10 @@ pub struct ModelSpec {
     pub release_dir: PathBuf,
 }
 
-/// An instrument as the bench hears it: [`LISTENING`] laid over it.
-pub fn with_listening(root: &Path, mut model: PianoModel) -> Result<PianoModel, String> {
+/// An instrument as the bench hears it: the Simple page's lid, space and
+/// touch left out, [`LISTENING`] laid over it.
+pub fn with_listening(root: &Path, model: PianoModel) -> Result<PianoModel, String> {
+    let mut model = piano_technician::render::without_listening_macros(model);
     for l in LISTENING {
         model = piano_host::load_listening(&root.join(l), &model)?;
     }
@@ -96,7 +98,9 @@ mod tests {
         for f in std::fs::read_dir(root.join("presets/instruments/Concert grand")).unwrap() {
             let f = f.unwrap().path();
             if f.extension().is_some_and(|e| e == "toml") {
-                let m = piano_host::load_preset(&f).unwrap();
+                let mut m = piano_host::load_preset(&f).unwrap();
+                m.macros.lid = 1.0;
+                m.macros.touch = -1.0;
                 assert!(with_listening(&root, m).unwrap() == piano_technician::render::bench_model(&m).unwrap(), "{}", f.display());
             }
         }

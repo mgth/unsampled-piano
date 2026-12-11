@@ -6,6 +6,8 @@
 //!     <instrument.toml> [<listening or touch preset>...] [--threads N]
 //! ```
 //!
+//! The files after the instrument are laid over it, wherever they lie (a
+//! listening set-up or a touch; the pass hears neither, as the button).
 //! Prints the strike table it finds, as the preset's `[technician]` holds it.
 
 use piano_technician::strike::{even_treble, idx};
@@ -28,7 +30,7 @@ fn main() -> Result<(), String> {
     let (first, rest) = files.split_first().ok_or("usage: even_treble <instrument.toml> [<listening preset>...] [--threads N]")?;
     let mut model = piano_host::load_preset(first)?;
     for f in rest {
-        model = piano_host::load_over(f, &model)?;
+        model = piano_host::load_listening(f, &model)?;
     }
     let progress = Progress::default();
     let start = Instant::now();

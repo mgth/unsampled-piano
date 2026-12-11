@@ -363,6 +363,9 @@ impl PianoUi {
 
     /// Draws the whole interface into `ui` (the window's root).
     pub fn show(&mut self, ui: &mut Ui, control: &mut dyn PianoControl) {
+        // A pass over sets its places before the frame's model is taken,
+        // whatever page is shown.
+        self.tech.finish_passes(control);
         let model = control.model();
         let status = control.status();
         if status.rebuilding {

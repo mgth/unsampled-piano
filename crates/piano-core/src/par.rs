@@ -17,12 +17,43 @@ pub fn map<T: Send, F: Fn(usize) -> T + Sync>(n: usize, f: F) -> Vec<T> {
     map_limited(n, usize::MAX, f)
 }
 
+/// A bound on the threads of the parallel maps a thread makes, for a build
+/// that runs beside the instrument being played (an offline pass): at most
+/// `threads` workers, each first running `init` (a lower priority: on
+/// some systems a thread does not inherit its creator's).
+#[derive(Clone, Copy)]
+pub struct Budget {
+    pub threads: usize,
+    pub init: fn(),
+}
+
+thread_local! {
+    static BUDGET: std::cell::Cell<Option<Budget>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with every [`map`] it makes, and every map those make, within
+/// `budget`: the maps on this thread take at most `budget.threads`
+/// workers, and a worker's own maps run on it alone.
+pub fn with_budget<R>(budget: Budget, f: impl FnOnce() -> R) -> R {
+    let before = BUDGET.replace(Some(budget));
+    struct Restore(Option<Budget>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BUDGET.set(self.0);
+        }
+    }
+    let _restore = Restore(before);
+    f()
+}
+
 /// [`map`] on at most `limit` threads: for items that each hold much memory.
 pub fn map_limited<T: Send, F: Fn(usize) -> T + Sync>(n: usize, limit: usize, f: F) -> Vec<T> {
+    let budget = BUDGET.get();
     let threads = std::thread::available_parallelism()
         .map_or(1, |p| (p.get() / 2).max(1))
         .min(n)
-        .min(limit.max(1));
+        .min(limit.max(1))
+        .min(budget.map_or(usize::MAX, |b| b.threads.max(1)));
     if threads <= 1 {
         return (0..n).map(f).collect();
     }
@@ -31,6 +62,10 @@ pub fn map_limited<T: Send, F: Fn(usize) -> T + Sync>(n: usize, limit: usize, f:
         let workers: Vec<_> = (0..threads)
             .map(|_| {
                 s.spawn(|| {
+                    if let Some(b) = budget {
+                        (b.init)();
+                        BUDGET.set(Some(Budget { threads: 1, ..b }));
+                    }
                     let mut out = Vec::new();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
@@ -205,6 +240,34 @@ impl Drop for Pool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static INITS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Within a budget, a map and the maps its items make never run more
+    /// workers at once than the budget gives, each started by its `init`.
+    #[test]
+    fn a_budget_bounds_nested_maps() {
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let busy = |_| {
+            let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(n, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            now.fetch_sub(1, Ordering::SeqCst);
+        };
+        let budget = super::Budget { threads: 2, init: || _ = INITS.fetch_add(1, Ordering::SeqCst) };
+        super::with_budget(budget, || {
+            super::map(16, |_| {
+                super::map(4, busy);
+            })
+        });
+        let cores = std::thread::available_parallelism().map_or(1, |p| p.get() / 2);
+        assert!(most.load(Ordering::SeqCst) <= 2, "{} at once", most.load(Ordering::SeqCst));
+        assert_eq!(INITS.load(Ordering::SeqCst), cores.clamp(1, 2) * usize::from(cores >= 2));
+        // Outside it, as before.
+        assert!(super::with_budget(budget, || 0) == 0);
+    }
+
     #[test]
     fn keeps_order() {
         let v = super::map(1000, |i| i * i);

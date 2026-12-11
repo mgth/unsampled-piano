@@ -3,18 +3,19 @@
 //! the compare tool's `--strike none --strike-target even`), run in the
 //! background at the lowest priority while the instrument keeps playing.
 //! The places found go through [`PianoControl::set`] as any key's value,
-//! once the pass is over and only if the instrument has not changed
-//! meanwhile.
+//! once the pass is over (whatever page is shown: [`EvenPass::finish`] runs
+//! every frame) and only if what the pass hears has not changed meanwhile
+//! nor the treble's places been edited.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use egui::{RichText, Ui};
-use piano_core::params::{KeyTable as Table, PianoModel};
+use piano_core::params::PianoModel;
 use piano_params::{KeyTable, PianoControl, Value};
-use piano_technician::render::{bench_model, HIGH};
-use piano_technician::strike::{even_treble, idx, with_strike, Placed, TREBLE_FROM};
+use piano_technician::render::HIGH;
+use piano_technician::strike::{even_inputs, even_treble, idx, Placed, TREBLE_FROM};
 use piano_technician::Progress;
 
 use crate::widgets::{self, note_name};
@@ -41,19 +42,27 @@ pub struct EvenPass {
     job: Option<Job>,
     /// What the last pass did.
     said: Option<String>,
-    /// The instrument the treble was last evened for, as the bench hears
-    /// it with the strike table left out ([`heard`]).
+    /// What the pass heard of the instrument the treble was last evened
+    /// for ([`heard`]).
     evened: Option<PianoModel>,
     /// The last model looked at, and whether it still is the one evened.
     seen: Option<(PianoModel, bool)>,
 }
 
-/// What the pass depends on: the instrument as the bench hears it, the
-/// strike table left out (its places are what the pass sets).
+/// What the pass depends on ([`even_inputs`]): the instrument as the bench
+/// hears it, the strike table only at the keys below C6 it renders.
 fn heard(m: &PianoModel) -> Option<PianoModel> {
-    let mut m = *m;
-    m.technician.strike = Table::FLAT;
-    bench_model(&m).ok()
+    even_inputs(m).ok()
+}
+
+/// The strike table's treble, which the pass overwrites.
+fn treble(m: &PianoModel) -> Vec<f64> {
+    (TREBLE_FROM..=HIGH).map(|n| m.technician.strike.at(n)).collect()
+}
+
+/// The strike table's description.
+fn strike_table() -> &'static KeyTable {
+    piano_params::KEY_TABLES.iter().find(|t| t.name == "strike").expect("the strike table")
 }
 
 /// Threads of the pass: a quarter of the machine, at most four.
@@ -62,8 +71,9 @@ fn threads() -> usize {
 }
 
 impl EvenPass {
-    pub fn show(&mut self, ui: &mut Ui, control: &mut dyn PianoControl, model: &PianoModel, table: &KeyTable) {
-        self.finish(control, table);
+    /// Draws the button, the pass's progress and what the last pass did.
+    /// (Its outcome is set by [`Self::finish`], called on every page.)
+    pub fn show(&mut self, ui: &mut Ui, control: &mut dyn PianoControl, model: &PianoModel) {
         ui.horizontal(|ui| {
             if let Some(job) = &self.job {
                 let secs = job.started.elapsed().as_secs();
@@ -81,11 +91,13 @@ impl EvenPass {
                 if ui.button("Even the treble (C6–C8)").on_hover_text(HELP).clicked() {
                     self.start(ui.ctx(), control.model());
                 }
-                if let Some(s) = &self.said {
-                    ui.label(RichText::new(s).weak());
-                }
             }
         });
+        if self.job.is_none()
+            && let Some(s) = &self.said
+        {
+            ui.add(egui::Label::new(RichText::new(s).weak()).wrap());
+        }
         if self.job.is_none() && self.stale(model) {
             ui.label(RichText::new("The instrument has changed since the treble was evened: run it again to follow it.").weak().italics());
         }
@@ -115,26 +127,31 @@ impl EvenPass {
         }
     }
 
-    /// Sets the places found once the pass is over, if the instrument is
-    /// still the one it heard.
-    fn finish(&mut self, control: &mut dyn PianoControl, table: &KeyTable) {
+    /// Sets the places found once the pass is over, if what it heard of
+    /// the instrument is still there and the treble's places were not
+    /// edited meanwhile. A stop, once asked, wins over any outcome. Called
+    /// every frame, before the frame's model is taken, whatever page is
+    /// shown.
+    pub fn finish(&mut self, control: &mut dyn PianoControl) {
         let Some(job) = &self.job else { return };
         let Some(out) = job.result.lock().unwrap().take() else { return };
         let job = self.job.take().unwrap();
         let secs = job.started.elapsed().as_secs_f64();
+        let now = control.model();
         self.said = Some(match out {
-            Err(_) if job.progress.cancel.load(Ordering::Relaxed) => "Stopped: nothing set.".into(),
+            _ if job.progress.cancel.load(Ordering::Relaxed) => "Stopped: nothing set.".into(),
             Err(e) => format!("Failed: {e}"),
-            Ok(_) if control.model() != job.from => "The instrument changed during the pass: nothing set. Run it again.".into(),
+            Ok(_) if heard(&now) != heard(&job.from) => "The instrument changed during the pass: nothing set. Run it again.".into(),
+            Ok(_) if treble(&now) != treble(&job.from) => "The treble's places were edited during the pass: nothing set. Run it again.".into(),
             Ok(placed) => {
-                let now = job.from.technician.strike;
+                let table = strike_table();
                 for n in TREBLE_FROM..=HIGH {
                     let v = placed.x[idx(n)];
-                    if v != now.at(n) {
+                    if v != now.technician.strike.at(n) {
                         widgets::set_once(&table.key_path(n), Value::Float(v), control);
                     }
                 }
-                self.evened = heard(&with_strike(&job.from, &placed.x));
+                self.evened = heard(&job.from);
                 self.seen = None;
                 let far = placed.keys.iter().filter(|k| k.mm.abs() >= 2.0).map(|k| note_name(k.midi)).collect::<Vec<_>>();
                 let outside = placed.law_outside.iter().map(|&(k, b)| format!("{} at 1/{:.1}", note_name(k), 1.0 / b)).collect::<Vec<_>>();
@@ -192,19 +209,19 @@ mod tests {
 
     #[test]
     fn the_places_found_are_set_on_the_instrument_heard_and_only_on_it() {
-        let table = piano_params::KEY_TABLES.iter().find(|t| t.name == "strike").unwrap();
         let mut model = PianoModel::default();
         model.technician.strike.set(60, 0.5);
         let mut x: [f64; 88] = std::array::from_fn(|i| model.technician.strike.at(21 + i as u8));
         x[idx(86)] = 2.0;
         x[idx(100)] = -1.0;
+        let strikes = |c: &MockControl| (c.model().technician.strike.at(86), c.model().technician.strike.at(100));
 
         let mut control = MockControl::new(model);
         let mut pass = EvenPass::default();
         over(&mut pass, model, x);
-        pass.finish(&mut control, table);
+        pass.finish(&mut control);
         let m = control.model();
-        assert_eq!((m.technician.strike.at(86), m.technician.strike.at(100), m.technician.strike.at(60)), (2.0, -1.0, 0.5));
+        assert_eq!((strikes(&control), m.technician.strike.at(60)), ((2.0, -1.0), 0.5));
         assert!(pass.said.as_deref().is_some_and(|s| s.contains("2 of 25 keys")), "{:?}", pass.said);
         assert!(!pass.stale(&m), "evened for this instrument");
         let mut listened = m;
@@ -212,19 +229,46 @@ mod tests {
         assert!(!pass.stale(&listened), "the listening plays no part");
         let mut retouched = m;
         retouched.technician.strike.set(90, 1.0);
-        assert!(!pass.stale(&retouched), "nor the strike table itself");
+        assert!(!pass.stale(&retouched), "nor the treble's places, which the pass sets");
+        let mut b5 = m;
+        b5.technician.strike.set(TREBLE_FROM - 1, 0.5);
+        assert!(pass.stale(&b5), "a key below C6 the trend reads does");
         let mut changed = m;
         changed.technician.voicing.set(90, 0.1);
         assert!(pass.stale(&changed), "another table does");
 
-        // The instrument changed during the pass: nothing set.
-        let mut edited = model;
-        edited.technician.voicing.set(90, 0.1);
-        let mut control = MockControl::new(edited);
+        // What happens during the pass: (the change, whether the places are set).
+        type Case = (&'static str, fn(&mut PianoModel), bool);
+        let cases: [Case; 4] = [
+            ("the room", |m| m.room.enabled = !m.room.enabled, true),
+            ("another table", |m| m.technician.voicing.set(90, 0.1), false),
+            ("a key the trend reads", |m| m.technician.strike.set(TREBLE_FROM - 1, 0.5), false),
+            ("a treble key by hand", |m| m.technician.strike.set(95, 1.0), false),
+        ];
+        for (what, change, set) in cases {
+            let mut edited = model;
+            change(&mut edited);
+            let mut control = MockControl::new(edited);
+            let mut pass = EvenPass::default();
+            over(&mut pass, model, x);
+            pass.finish(&mut control);
+            assert_eq!(strikes(&control).1 == -1.0, set, "{what}: {:?}", pass.said);
+            assert_eq!(pass.said.as_deref().is_some_and(|s| s.contains("nothing set")), !set, "{what}");
+        }
+    }
+
+    /// A stop asked once the pass has found its places still sets nothing.
+    #[test]
+    fn a_stop_wins_over_a_finished_pass() {
+        let model = PianoModel::default();
+        let mut x = [0.0; 88];
+        x[idx(100)] = 2.0;
+        let mut control = MockControl::new(model);
         let mut pass = EvenPass::default();
         over(&mut pass, model, x);
-        pass.finish(&mut control, table);
+        pass.job.as_ref().unwrap().progress.cancel.store(true, Ordering::Relaxed);
+        pass.finish(&mut control);
         assert_eq!(control.model().technician.strike.at(100), 0.0);
-        assert!(pass.said.as_deref().is_some_and(|s| s.contains("nothing set")));
+        assert_eq!(pass.said.as_deref(), Some("Stopped: nothing set."));
     }
 }

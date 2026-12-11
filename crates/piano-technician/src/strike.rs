@@ -376,6 +376,20 @@ fn notes_expected(base_keys: usize, layers: usize) -> usize {
 /// preset with its treble at the law. The strike table below C6 is kept.
 /// On `threads` threads at the lowest priority; stops between two notes
 /// when `progress.cancel` is set.
+/// What [`even_treble`] hears of an instrument: the instrument as the bench
+/// hears it ([`bench_model`]), its strike table kept only at the keys below
+/// C6 whose renders the trend reads (the treble's places are what the pass
+/// sets, and the keys further down it never renders). Two instruments alike
+/// in this get the same places.
+pub fn even_inputs(model: &PianoModel) -> Result<PianoModel, String> {
+    let mut m = *model;
+    m.technician.strike = KeyTable::FLAT;
+    for k in TREBLE_FROM - SPAN as u8..TREBLE_FROM {
+        m.technician.strike.set(k, model.technician.strike.at(k));
+    }
+    bench_model(&m)
+}
+
 pub fn even_treble(model: &PianoModel, threads: usize, progress: &Progress) -> Result<Placed, String> {
     let bench_m = bench_model(model)?;
     let keys: Vec<u8> = (TREBLE_FROM - SPAN as u8..=HIGH).collect();
@@ -392,6 +406,22 @@ pub fn even_treble(model: &PianoModel, threads: usize, progress: &Progress) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pass hears the strike table only where it renders below C6; the
+    /// listening and the treble's own places play no part.
+    #[test]
+    fn the_pass_hears_what_it_renders() {
+        let base = PianoModel::default();
+        let same = |m: &PianoModel| even_inputs(m).unwrap() == even_inputs(&base).unwrap();
+        let mut m = base;
+        m.room.enabled = !base.room.enabled;
+        m.technician.strike.set(TREBLE_FROM + 6, 1.0);
+        m.technician.strike.set(TREBLE_FROM - SPAN as u8 - 1, 1.0);
+        assert!(same(&m), "the room, a treble key, a key it never renders");
+        let mut b5 = base;
+        b5.technician.strike.set(TREBLE_FROM - 1, 0.5);
+        assert!(!same(&b5), "a key the trend reads");
+    }
 
     /// A place stays where a technician could put the hammer: within the
     /// table's ±2 mm, ±1 mm from C7, and C8 as played (the felt's clearance

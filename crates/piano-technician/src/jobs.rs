@@ -69,15 +69,39 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
-/// Nice 19 for the calling thread and the threads it starts (Linux; the
-/// engine's own build threads inherit it): the instrument being played
-/// keeps the processors.
+/// The lowest priority for the calling thread, so that the instrument
+/// being played keeps the processors: nice 19 on Linux, the background
+/// quality of service on macOS, the background mode on Windows (which also
+/// lowers its disk and memory priority). Every thread of a pass calls it,
+/// the instrument's build workers included ([`budget`]): not every system
+/// passes a thread's priority to those it starts.
 pub fn low_priority() {
     #[cfg(target_os = "linux")]
     unsafe {
         let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
         libc::setpriority(libc::PRIO_PROCESS, tid, 19);
     }
+    #[cfg(target_vendor = "apple")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0);
+    }
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        const THREAD_MODE_BACKGROUND_BEGIN: i32 = 0x0001_0000;
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+}
+
+/// The bound of a pass on `threads` threads, for the instrument's build
+/// (its parallel maps) as for the notes: at most `threads` workers, each
+/// at the lowest priority.
+pub fn budget(threads: usize) -> piano_core::par::Budget {
+    piano_core::par::Budget { threads: threads.max(1), init: low_priority }
 }
 
 /// The partials of `model`'s notes at `keys` and `layers` (bench layers,
@@ -87,7 +111,7 @@ pub fn render_partials(model: &PianoModel, quality: Quality, keys: &[u8], layers
     if progress.cancelled() {
         return Err(Cancelled);
     }
-    let renderer = Renderer::new(model, quality);
+    let renderer = piano_core::par::with_budget(budget(threads), || Renderer::new(model, quality));
     let notes: Vec<(u8, u8, u8)> = keys.iter().flat_map(|&m| LAYERS.iter().filter(|x| layers.contains(&x.0)).map(move |&(l, _, v)| (m, l, v))).collect();
     let next = AtomicUsize::new(0);
     let out = Mutex::new(BTreeMap::new());
@@ -95,7 +119,8 @@ pub fn render_partials(model: &PianoModel, quality: Quality, keys: &[u8], layers
         for _ in 0..threads.clamp(1, notes.len().max(1)) {
             s.spawn(|| {
                 low_priority();
-                loop {
+                // Anything a note builds runs on its own thread.
+                piano_core::par::with_budget(budget(1), || loop {
                     if progress.cancelled() {
                         return;
                     }
@@ -104,7 +129,7 @@ pub fn render_partials(model: &PianoModel, quality: Quality, keys: &[u8], layers
                     let p = partials::measure(&renderer.note(midi, velocity), f64::from(SR), midi);
                     out.lock().unwrap().insert((midi, layer), p);
                     progress.done.fetch_add(1, Ordering::Relaxed);
-                }
+                });
             });
         }
     });

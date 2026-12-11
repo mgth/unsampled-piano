@@ -195,10 +195,19 @@ impl TechView {
             });
             #[cfg(feature = "passes")]
             if self.passes && t.name == "strike" {
-                self.even.show(ui, control, model, t);
+                self.even.show(ui, control, model);
             }
             ui.add_space(10.0);
         }
+    }
+
+    /// Sets what a pass that has just ended found, whatever page is shown:
+    /// called every frame before the frame's model is taken.
+    pub fn finish_passes(&mut self, control: &mut dyn PianoControl) {
+        #[cfg(feature = "passes")]
+        self.even.finish(control);
+        #[cfg(not(feature = "passes"))]
+        let _ = control;
     }
 
     /// Lets go of the key the Play button holds.
