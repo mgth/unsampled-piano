@@ -82,6 +82,12 @@ impl Renderer {
         self.render(midi, velocity, RELEASE_HOLD, RELEASE_TAIL)
     }
 
+    /// The first `secs` s of a note, the key still down: what a measure of
+    /// the attack alone needs (the retouch's loudness at the player).
+    pub fn note_start(&self, midi: u8, velocity: u8, secs: f64) -> [Vec<f32>; 2] {
+        self.render(midi, velocity, secs, 0.0)
+    }
+
     fn render(&self, midi: u8, velocity: u8, hold: f64, tail: f64) -> [Vec<f32>; 2] {
         let cfg = EngineConfig { sample_rate: SR as f64, max_block: BLOCK, quality: self.quality, ..Default::default() };
         let mut engine = Engine::with_instrument(cfg, self.inst.clone());

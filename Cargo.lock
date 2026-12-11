@@ -3623,6 +3623,7 @@ dependencies = [
  "piano-host",
  "piano-params",
  "piano-technician",
+ "realfft",
  "serde",
  "serde_json",
  "toml",

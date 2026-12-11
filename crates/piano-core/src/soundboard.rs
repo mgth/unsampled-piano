@@ -186,8 +186,11 @@ pub struct SoundboardParams {
     /// ([`Self::bridge_place`]), and the bridge's own line does not move.
     /// The section that starts at `main_bridge_from` is the break from the
     /// bass strings to the others, which lie on two bridges: its gap parts
-    /// the hammers only. None: every key at equal steps along its bridge,
-    /// and what a preset saved before the sections existed reads.
+    /// the hammers only (and the dampers: on a D some 4.4 cm, where the
+    /// dampers either side stand 3 cm apart for the frame's stem between
+    /// them, against 1.3 to 1.6 cm at the other breaks; up to 5 cm here).
+    /// None: every key at equal steps along its bridge, and what a preset
+    /// saved before the sections existed reads.
     #[cfg_attr(feature = "serde", serde(default))]
     pub string_sections: [(f64, f64); STRING_SECTIONS],
     /// The bridges as measured key by key: up to [`BRIDGE_KEYS`] triples of

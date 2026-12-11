@@ -1113,8 +1113,13 @@ const HELP: &[(&str, &str, &str)] = &[
          same blow on the key. Let-off, blow distance and the key's friction differ a little \
          from key to key, and regulating an action is evening them out. 0 is the law, +0.05 a \
          hammer 5 % faster, about half a decibel louder and slightly brighter.",
-        "The hammer's speed for that key × (1 + v), after the velocity law and the soft pedal. A \
-         well regulated action is even within a few per cent; ±0.15 is a wide range.",
+        "The hammer's speed for that key × (1 + v), after the velocity law and the soft pedal. \
+         ±0.05 is an estimate, not a measurement: no published study gives the spread of hammer \
+         speed from key to key, and those that compared keys found none (Goebl, Bresin & Galembo \
+         2005). Regulation is held to about ±1 % on blow distance and key dip (47 ± 0.5 mm, \
+         10 ± 0.1 mm), a millimetre more let-off costs about 4 % of a 0.5 m/s hammer's speed in \
+         its free flight against gravity and nothing at ff, and a few grams of friction matter \
+         only at pp: a few per cent in all for a regulated action.",
     ),
     (
         "soundboard.structure.grip_pin_stiffness",
@@ -1717,7 +1722,7 @@ const HELP: &[(&str, &str, &str)] = &[
         "Decay rate (1/s) of a mode's motion in front of the capo, added to the string's own in proportion \
          to its share there; 3.5 is 30 dB/s, which with the string's own losses gives the 50 to 110 dB/s of a real concert grand's lines at its bridge.",
     ),
-    ("frame.capo_from", "Lowest key under the capo bar.", "MIDI note; D5 (74) on a concert grand, the lowest key of its fourth section of strings."),
+    ("frame.capo_from", "Lowest key under the capo bar.", "MIDI note; D5 (74) on a concert grand, the lowest key of its fourth section of strings. From C4 (60) up: a capo bar covers the treble, from about C5 on real grands; no piano has one over the bass or the tenor."),
     ("frame.a", "Length of the iron frame.", "Plate size (m); it starts at `offset_x` in board coordinates, over the pin block."),
     ("frame.b", "Width of the iron frame.", "Plate size (m)."),
     ("frame.offset_x", "Where the frame starts relative to the soundboard (negative: in front of it, over the tuning pins).", "x of the frame's corner in board coordinates (m)."),
