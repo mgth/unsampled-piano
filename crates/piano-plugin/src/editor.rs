@@ -96,10 +96,13 @@ impl PianoControl for PluginControl<'_> {
         }
     }
 
+    /// A live value goes to the host, finite only: the host would clamp an
+    /// infinite one to an end of the range and record it. One that is not
+    /// finite goes to the controller, which refuses it and says why.
     fn set(&mut self, path: &str, value: Value) {
         match LiveParam::from_path(path) {
-            Some(id) => self.setter.set_parameter(self.params.live(id), value.as_f64() as f32),
-            None => self.ctl.set(path, value),
+            Some(id) if value.as_f64().is_finite() => self.setter.set_parameter(self.params.live(id), value.as_f64() as f32),
+            _ => self.ctl.set(path, value),
         }
     }
 

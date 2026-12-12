@@ -164,6 +164,12 @@ pub(crate) fn applies(path: &str, model: &PianoModel) -> bool {
 /// Sends what a slider did to `control` as a gesture: a drag is one
 /// begin/end pair, a typed or clicked value a whole one.
 pub(crate) fn edit(r: &egui::Response, path: &str, v: Value, control: &mut dyn PianoControl) {
+    // A value that is not finite (typed "inf" or "NaN" in a slider that
+    // does not clamp) never leaves: a host would clamp it to an end of the
+    // range and record it (review of #110, remark 43).
+    if !v.as_f64().is_finite() {
+        return;
+    }
     if r.drag_started() {
         control.begin_edit(path);
     }
@@ -181,6 +187,9 @@ pub(crate) fn edit(r: &egui::Response, path: &str, v: Value, control: &mut dyn P
 
 /// One value set as a whole gesture (a reset, a typed value).
 pub(crate) fn set_once(path: &str, v: Value, control: &mut dyn PianoControl) {
+    if !v.as_f64().is_finite() {
+        return;
+    }
     control.begin_edit(path);
     control.set(path, v);
     control.end_edit(path);
@@ -442,5 +451,45 @@ mod tests {
         assert!(!applies("temperament.cents[4]", &m) && applies("temperament.key", &m));
         m.temperament.kind = 8;
         assert!(applies("temperament.cents[4]", &m));
+    }
+}
+
+#[cfg(test)]
+mod finite_tests {
+    use super::*;
+    use piano_params::Status;
+
+    /// Records what reaches the control.
+    #[derive(Default)]
+    struct Seen(Vec<(String, Value)>, usize);
+
+    impl PianoControl for Seen {
+        fn model(&self) -> PianoModel {
+            PianoModel::default()
+        }
+        fn begin_edit(&mut self, _path: &str) {
+            self.1 += 1;
+        }
+        fn set(&mut self, path: &str, value: Value) {
+            self.0.push((path.into(), value));
+        }
+        fn end_edit(&mut self, _path: &str) {}
+        fn load(&mut self, _model: PianoModel) {}
+        fn status(&self) -> Status {
+            Status::default()
+        }
+    }
+
+    /// A value typed that is not finite reaches neither the controller nor
+    /// a plugin host; a finite one does (review of #110, remark 43).
+    #[test]
+    fn a_value_that_is_not_finite_never_leaves_the_editor() {
+        let mut seen = Seen::default();
+        for v in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            set_once("compressor.makeup_db", Value::Float(v), &mut seen);
+        }
+        assert!(seen.0.is_empty() && seen.1 == 0, "{:?}", seen.0);
+        set_once("compressor.makeup_db", Value::Float(6.0), &mut seen);
+        assert_eq!(seen.0, vec![("compressor.makeup_db".to_string(), Value::Float(6.0))]);
     }
 }
