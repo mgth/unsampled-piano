@@ -31,6 +31,12 @@ struct Cli {
     /// is the same, bit for bit, whatever the count).
     #[arg(long, global = true, default_value_t = 1)]
     threads: usize,
+    /// Apply the player's output stage as the preset sets it (compressor,
+    /// limiter with its look-ahead), as the player and the plugin do, and
+    /// print the output's integrated loudness (EBU R128). Without it the
+    /// file is the engines' output, nothing limited.
+    #[arg(long, global = true)]
+    output_stage: bool,
 }
 
 #[derive(Subcommand)]
@@ -166,8 +172,48 @@ fn replay(dir: &std::path::Path, output: &std::path::Path, threads_cli: usize) -
     Ok(())
 }
 
-/// Stereo render (two microphones), interleaved.
-fn render(tl: &Timeline, sr: u32, block: usize, tail: f64, model: piano_core::params::PianoModel, quality: piano_core::Quality, threads: usize) -> (Vec<f32>, usize, usize) {
+/// The player's last stages on a render (`--output-stage`): compressor,
+/// limiter, loudness meter, as in piano_control's slot.
+struct OutputStage {
+    compressor: piano_core::dynamics::CompressorStage,
+    limiter: piano_core::limiter::Limiter,
+    loudness: piano_core::loudness::Loudness,
+    model: piano_core::params::PianoModel,
+    /// Largest gain reductions (dB).
+    compressed_db: f64,
+    limited_db: f64,
+}
+
+impl OutputStage {
+    fn new(sr: f64, model: piano_core::params::PianoModel) -> Self {
+        Self {
+            compressor: piano_core::dynamics::CompressorStage::new(sr, &model.compressor),
+            limiter: piano_core::limiter::Limiter::new(sr),
+            loudness: piano_core::loudness::Loudness::new(sr),
+            model,
+            compressed_db: 0.0,
+            limited_db: 0.0,
+        }
+    }
+
+    fn process(&mut self, out: &mut [&mut [f32]]) {
+        // The filters' tails decay here, after the engine's own guard.
+        let _guard = piano_core::denormal::DenormalGuard::new();
+        let m = &self.model;
+        self.compressed_db = self.compressed_db.max(self.compressor.process(out, &m.compressor));
+        let ceiling = (m.limiter >= 0.5).then(|| 10f32.powf(m.limiter_ceiling_db.min(0.0) as f32 / 20.0));
+        let ahead = self.limiter.lookahead_samples(m.limiter_lookahead_ms);
+        let lowest = self.limiter.process_channels(out, ceiling, ahead);
+        self.limited_db = self.limited_db.max(-20.0 * (lowest as f64).log10() + 0.0);
+        let chans: Vec<&[f32]> = out.iter().map(|o| &o[..]).collect();
+        self.loudness.process(&chans);
+    }
+}
+
+/// The set-up's render (the stereo mix or one channel per microphone),
+/// interleaved, through the output stage when there is one.
+#[allow(clippy::too_many_arguments)]
+fn render(tl: &Timeline, sr: u32, block: usize, tail: f64, model: piano_core::params::PianoModel, quality: piano_core::Quality, threads: usize, stage: &mut Option<OutputStage>) -> (Vec<f32>, usize, usize) {
     let cfg = EngineConfig { sample_rate: sr as f64, max_block: block, model, quality, threads, ..Default::default() };
     let mut engine = Engine::new(cfg);
     let end = tl.last().map_or(0.0, |e| e.0) + tail;
@@ -192,6 +238,12 @@ fn render(tl: &Timeline, sr: u32, block: usize, tail: f64, model: piano_core::pa
         }
         let mut out: Vec<&mut [f32]> = chans.iter_mut().map(|c| &mut c[start..start + block]).collect();
         engine.process_channels(&events, &mut out);
+        // Only the frames the file keeps (the last block runs past them).
+        if let Some(s) = stage.as_mut() {
+            let keep = (total - start).min(block);
+            let mut kept: Vec<&mut [f32]> = out.iter_mut().map(|c| &mut c[..keep]).collect();
+            s.process(&mut kept);
+        }
         peak_voices = peak_voices.max(engine.active_voices());
     }
     let out = (0..total).flat_map(|t| chans.iter().map(move |c| c[t])).collect();
@@ -233,7 +285,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let t = std::time::Instant::now();
     let quality = piano_core::Quality::from_name(&cli.quality).ok_or_else(|| format!("unknown quality {:?}: overkill, full, balanced or light", cli.quality))?;
-    let (audio, peak_voices, channels) = render(&tl, cli.sr, cli.block, cli.tail, model, quality, cli.threads);
+    let mut stage = cli.output_stage.then(|| OutputStage::new(cli.sr as f64, model));
+    let (audio, peak_voices, channels) = render(&tl, cli.sr, cli.block, cli.tail, model, quality, cli.threads, &mut stage);
     let wall = t.elapsed().as_secs_f64();
     let dur = audio.len() as f64 / channels as f64 / cli.sr as f64;
     let peak = audio.iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -256,5 +309,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         20.0 * peak.max(1e-12).log10(),
         dur / wall
     );
+    if let Some(s) = stage {
+        let lufs = s.loudness.integrated().map_or("—".to_string(), |l| format!("{l:.1} LUFS"));
+        println!("output stage: integrated {lufs}, compressor up to {:.1} dB, limiter up to {:.1} dB", s.compressed_db, s.limited_db);
+    }
     Ok(())
 }

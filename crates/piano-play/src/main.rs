@@ -206,7 +206,7 @@ fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let demo: Option<Box<dyn FnOnce(Queue) + Send>> = if args.demo { Some(Box::new(demo)) } else { None };
     let (audio, control) = Audio::start(settings, &args.name, args.gain_db, stats.clone(), model, map, Start { song, listen, demo })?;
     let sr = audio.sample_rate;
-    eprintln!("instrument built at {} Hz in {:.0} ms", audio.engine_rate, control.status().last_build.unwrap_or_default().as_secs_f64() * 1e3);
+    eprintln!("instrument built at {} Hz in {:.0} ms", audio.engine_rate, control.status_peek().last_build.unwrap_or_default().as_secs_f64() * 1e3);
     for (start, name, len) in &pieces {
         eprintln!("  {:>7}  {name} ({}:{:02})", clock_str(*start), (*len as u64) / 60, (*len as u64) % 60);
     }
@@ -383,7 +383,8 @@ impl Supervisor {
                     }
                 }
                 if report {
-                    let st = control.status();
+                    // Only looks: the report takes the counters.
+                    let st = control.status_peek();
                     if was_rebuilding && !st.rebuilding {
                         match &st.error {
                             Some(e) => eprintln!("rebuild failed: {e}"),
@@ -412,6 +413,15 @@ impl Supervisor {
             }
             self.doubled_told = status.doubled_notes;
             let mut out = String::new();
+            if let Some(l) = status.short_term_lufs.filter(|&l| l > -70.0) {
+                out += &format!("  {l:.1} LUFS");
+                if let Some(i) = status.integrated_lufs {
+                    out += &format!(" (integrated {i:.1})");
+                }
+            }
+            if status.compression_db > 0.05 {
+                out += &format!("  compressor -{:.1} dB", status.compression_db);
+            }
             if status.limiting_db > 0.05 {
                 out += &format!("  limiter -{:.1} dB", status.limiting_db);
             }

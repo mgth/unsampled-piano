@@ -115,9 +115,9 @@ impl Plugin for Piano {
     }
 
     /// A state saved before a host parameter existed: see
-    /// [`params::fill_missing_eq`].
+    /// [`params::fill_missing_output_stage`].
     fn filter_state(state: &mut PluginState) {
-        params::fill_missing_eq(state);
+        params::fill_missing_output_stage(state);
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
@@ -130,18 +130,34 @@ impl Plugin for Piano {
         &mut self,
         _layout: &AudioIOLayout,
         buffer_config: &BufferConfig,
-        _context: &mut impl ActivateContext<Self>,
+        context: &mut impl ActivateContext<Self>,
     ) -> bool {
         let params = &self.shared.params;
         params.restored.store(false, Ordering::Release);
         let model = params.model();
         self.sample_rate = buffer_config.sample_rate as f64;
         let cfg = EngineConfig { sample_rate: self.sample_rate, max_block: MAX_BLOCK, model, ..Default::default() };
-        let (mut control, slot) = piano_control::new(model, cfg);
+        let (mut control, mut slot) = piano_control::new(model, cfg);
         control.set_midi_map(params.midi.read().unwrap().clone());
         // The engine starts with the model, live values included.
         self.sent = params.live.iter().map(|(_, p)| p.value()).collect();
         *self.shared.control.lock().unwrap() = Some(control);
+        // The limiter's look-ahead delays the output: the host aligns the
+        // track with the delay reported here, and only here: a change while
+        // playing (CLAP) would make the host restart the plugin, and a
+        // restart builds a fresh instrument, dropping held notes and
+        // ringing strings. Playing, it is the delay the settings ask for
+        // now, and a look-ahead changed meanwhile takes effect at once, the
+        // host's compensation following at the next activation. Rendering
+        // offline, the delay is held at the longest look-ahead whatever
+        // the settings and their automation, so the export stays aligned.
+        // CLAP only: nice-plug 0.4.2's VST3 wrapper hands the previous
+        // process mode to the activation (setupProcessing stores the mode
+        // it is leaving), which would delay live playing by 5 ms after an
+        // export; VST3 reports the settings' delay in every mode.
+        let offline = buffer_config.process_mode == ProcessMode::Offline && context.plugin_api() == PluginApi::Clap;
+        slot.hold_latency(offline);
+        context.set_latency_samples(slot.latency_for(&model) as u32);
         self.slot = Some(slot);
         if self.supervisor.is_none() {
             let shared = self.shared.clone();
@@ -235,3 +251,62 @@ impl Vst3Plugin for Piano {
 
 nice_export_clap!(Piano);
 nice_export_vst3!(Piano);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nice_plug::params::InternalParamMut;
+    use piano_core::LiveParam;
+    use std::cell::Cell;
+
+    /// The host's side of an activation: the latency reported.
+    struct Host(Cell<Option<u32>>, PluginApi);
+
+    impl ActivateContext<Piano> for Host {
+        fn plugin_api(&self) -> PluginApi {
+            self.1
+        }
+        fn execute(&self, _task: ()) {}
+        fn set_latency_samples(&self, samples: u32) {
+            self.0.set(Some(samples));
+        }
+        fn set_current_voice_capacity(&self, _capacity: u32) {}
+    }
+
+    fn lookahead(piano: &Piano, ms: f32) {
+        unsafe { piano.shared.params.live(LiveParam::LimiterLookaheadMs)._internal_set_plain_value(ms) };
+    }
+
+    /// The latency reported at activation is the look-ahead the settings
+    /// ask for, changed while inactive included (review of #110, remark
+    /// 26); every activation builds a fresh instrument from the state
+    /// (remark 25).
+    #[test]
+    fn activation_reports_the_configured_look_ahead() {
+        let mut piano = Piano::default();
+        let report_api = |piano: &mut Piano, process_mode, api| {
+            let mut host = Host(Cell::new(None), api);
+            let config = BufferConfig { sample_rate: 48_000.0, min_buffer_size: None, max_buffer_size: 512, process_mode };
+            assert!(piano.activate(&Piano::AUDIO_IO_LAYOUTS[0], &config, &mut host));
+            host.0.get()
+        };
+        let report_in = |piano: &mut Piano, process_mode| report_api(piano, process_mode, PluginApi::Clap);
+        let report = |piano: &mut Piano| report_in(piano, ProcessMode::Realtime);
+        assert_eq!(report(&mut piano), Some(0));
+        lookahead(&piano, 2.0);
+        assert_eq!(report(&mut piano), Some(96));
+        assert_eq!(report(&mut piano), Some(96));
+        piano.shared.params.restored.store(true, Ordering::Release);
+        lookahead(&piano, 3.0);
+        assert_eq!(report(&mut piano), Some(144));
+        assert!(!piano.shared.params.restored.load(Ordering::Acquire));
+        // Offline, the longest look-ahead (5 ms), whatever the setting
+        // (remark 28); back to the setting in real time.
+        lookahead(&piano, 0.0);
+        assert_eq!(report_in(&mut piano, ProcessMode::Offline), Some(240));
+        assert_eq!(report(&mut piano), Some(0));
+        // VST3: the settings' delay in every mode (its wrapper's mode is
+        // the previous one: remark 29).
+        assert_eq!(report_api(&mut piano, ProcessMode::Offline, PluginApi::Vst3), Some(0));
+    }
+}

@@ -63,16 +63,24 @@ impl PianoParams {
     }
 }
 
-/// A state saved before the equaliser existed has none of its host
-/// parameters: the host restores only those it holds, which would leave
-/// the instance's current equaliser (say a +12 dB bell) over the restored
-/// project. Each `eq.*` parameter missing from the state is added with its
-/// flat value ([`Eq::FLAT`]), so that the controls, and through them the
-/// engine (`model()`), read flat, as the saved model does.
-pub fn fill_missing_eq(state: &mut PluginState) {
+/// Host parameters added after the first projects were saved: the output
+/// stage's equaliser, compressor and look-ahead.
+fn added_later(path: &str) -> bool {
+    path.starts_with("eq.") || path.starts_with("compressor.") || path == "limiter_lookahead_ms"
+}
+
+/// A state saved before the equaliser (or the compressor, or the
+/// look-ahead) existed has none of its host parameters: the host restores
+/// only those it holds, which would leave the instance's current settings
+/// (say a +12 dB bell, or the compressor on) over the restored project.
+/// Each such parameter missing from the state is added with its default
+/// (the equaliser flat, [`Eq::FLAT`]; the compressor off; no look-ahead),
+/// so that the controls, and through them the engine (`model()`), read
+/// what the saved model does.
+pub fn fill_missing_output_stage(state: &mut PluginState) {
     let flat = PianoModel { eq: Eq::FLAT, ..PianoModel::default() };
     for &id in LiveParam::ALL {
-        if id.path().starts_with("eq.") && !state.params.contains_key(id.path()) {
+        if added_later(id.path()) && !state.params.contains_key(id.path()) {
             state.params.insert(id.path().to_string(), ParamValue::F32(id.get(&flat) as f32));
         }
     }
@@ -83,6 +91,7 @@ fn unit_suffix(unit: &'static str) -> &'static str {
     match unit {
         "dB" => " dB",
         "Hz" => " Hz",
+        "ms" => " ms",
         "s" => " s",
         "m/s" => " m/s",
         "kg" => " kg",
@@ -200,11 +209,13 @@ mod tests {
         let mut old = PluginState { version: String::new(), params: BTreeMap::new(), fields: BTreeMap::new() };
         old.params.insert("output_gain_db".into(), ParamValue::F32(-3.0));
         old.fields.insert("model".into(), model.to_string());
-        fill_missing_eq(&mut old);
+        fill_missing_output_stage(&mut old);
         restore(&params, &old);
         // (Host parameters are f32: a Q of 0.707 comes back as its f32.)
         assert!(params.model().eq.bands().iter().all(|b| b.gain_db == 0.0));
         assert_eq!(params.live(LiveParam::OutputGainDb).value(), -3.0);
+        assert!(!params.model().compressor.is_on());
+        assert_eq!(params.model().limiter_lookahead_ms, 0.0);
         for (id, p) in &params.live {
             if id.path().starts_with("eq.") {
                 let flat = PianoModel { eq: Eq::FLAT, ..PianoModel::default() };
@@ -214,7 +225,7 @@ mod tests {
         // A newer project keeps its own equaliser.
         let mut new = PluginState { version: String::new(), params: BTreeMap::new(), fields: BTreeMap::new() };
         new.params.insert("eq.b2.gain_db".into(), ParamValue::F32(-4.0));
-        fill_missing_eq(&mut new);
+        fill_missing_output_stage(&mut new);
         assert!(matches!(new.params["eq.b2.gain_db"], ParamValue::F32(v) if v == -4.0));
         assert!(matches!(new.params["eq.b2.q"], ParamValue::F32(v) if v == 1.0));
     }

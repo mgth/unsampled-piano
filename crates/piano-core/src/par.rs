@@ -46,9 +46,20 @@ pub fn with_budget<R>(budget: Budget, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// `PIANO_BUILD_THREADS`, when set: the budget of the maps a thread makes
+/// outside [`with_budget`] (a tool running several renderers at once keeps
+/// the machine's budget with it: tools/output_level.py).
+fn env_budget() -> Option<Budget> {
+    fn keep_priority() {}
+    static THREADS: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    THREADS
+        .get_or_init(|| std::env::var("PIANO_BUILD_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0))
+        .map(|threads| Budget { threads, init: keep_priority })
+}
+
 /// [`map`] on at most `limit` threads: for items that each hold much memory.
 pub fn map_limited<T: Send, F: Fn(usize) -> T + Sync>(n: usize, limit: usize, f: F) -> Vec<T> {
-    let budget = BUDGET.get();
+    let budget = BUDGET.get().or_else(env_budget);
     let threads = std::thread::available_parallelism()
         .map_or(1, |p| (p.get() / 2).max(1))
         .min(n)

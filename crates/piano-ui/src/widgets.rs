@@ -137,7 +137,7 @@ fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
 
 /// Numbers that are a switch: 0 off, 1 on.
 fn is_switch(path: &str) -> bool {
-    matches!(path, "limiter" | "eq.enabled")
+    matches!(path, "limiter" | "eq.enabled" | "compressor.enabled")
 }
 
 /// The name shown for a value: the key wraps around the octave, an unknown

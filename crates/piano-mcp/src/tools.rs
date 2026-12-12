@@ -237,7 +237,8 @@ fn load_preset<C: PianoControl>(server: &Server<C>, args: &Json) -> ToolResult {
 }
 
 fn status<C: PianoControl>(server: &Server<C>) -> Json {
-    let st = server.control.lock().unwrap().status();
+    // Only looks: the counters stay for the status bar or the report.
+    let st = server.control.lock().unwrap().status_peek();
     json!({
         "rebuilding": st.rebuilding,
         "last_build_ms": st.last_build.map(|d| (d.as_secs_f64() * 1e3).round()),
@@ -252,7 +253,7 @@ fn status<C: PianoControl>(server: &Server<C>) -> Json {
 fn wait_rebuild<C: PianoControl>(server: &Server<C>) -> Json {
     let start = Instant::now();
     loop {
-        let st = server.control.lock().unwrap().status();
+        let st = server.control.lock().unwrap().status_peek();
         // A failed build's error stays until the next build succeeds: only
         // read it once this one is over.
         if !st.rebuilding {

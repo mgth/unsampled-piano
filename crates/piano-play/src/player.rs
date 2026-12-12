@@ -460,7 +460,7 @@ mod tests {
                 // when it is ready.
                 control.set("hardness", Value::Float(model.hardness * 1.3));
                 let t = std::time::Instant::now();
-                while control.status().rebuilding {
+                while control.status_peek().rebuilding {
                     assert!(t.elapsed().as_secs() < 30, "no rebuild");
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }

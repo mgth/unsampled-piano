@@ -54,6 +54,14 @@ live_params! {
     OutputGainDb => "output_gain_db", output_gain_db;
     Limiter => "limiter", limiter;
     LimiterCeilingDb => "limiter_ceiling_db", limiter_ceiling_db;
+    LimiterLookaheadMs => "limiter_lookahead_ms", limiter_lookahead_ms;
+    // The recording chain's compressor (crate::dynamics).
+    CompressorEnabled => "compressor.enabled", compressor.enabled;
+    CompressorThresholdDb => "compressor.threshold_db", compressor.threshold_db;
+    CompressorRatio => "compressor.ratio", compressor.ratio;
+    CompressorAttackMs => "compressor.attack_ms", compressor.attack_ms;
+    CompressorReleaseMs => "compressor.release_ms", compressor.release_ms;
+    CompressorMakeupDb => "compressor.makeup_db", compressor.makeup_db;
     // The recording chain's equaliser (crate::eq).
     EqEnabled => "eq.enabled", eq.enabled;
     EqLowFreq => "eq.low.freq", eq.low.freq;

@@ -21,7 +21,9 @@ piano-ui = { path = "crates/piano-ui" }
 piano-mcp = { path = "crates/piano-mcp" }
 guitar-core = { path = "crates/guitar-core" }
 hound = "3.5"
-midly = "0.5"
+# Without "parallel": a MIDI file's tracks parse in a moment, and rayon's
+# global pool would start one thread per hardware thread in every renderer.
+midly = { version = "0.5", default-features = false, features = ["alloc", "std"] }
 realfft = "3.5"
 clap = { version = "4.6", features = ["derive"] }
 claxon = "0.4"
