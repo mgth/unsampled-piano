@@ -247,8 +247,14 @@ pub fn get(model: &PianoModel, path: &str) -> Option<Value> {
 }
 
 /// `model` with one parameter changed. The value is converted to the
-/// field's type (integers rounded); errors name the path.
+/// field's type (integers rounded); errors name the path. A value that is
+/// not finite (typed "inf", or from a broken controller range) is refused,
+/// the model left as it was: no quantity of the piano or of its output is
+/// infinite, and a preset holding one would not load again.
 pub fn set(model: &PianoModel, path: &str, value: Value) -> Result<PianoModel, String> {
+    if !value.as_f64().is_finite() {
+        return Err(format!("{path}: {} is not a finite number", value.as_f64()));
+    }
     if let Some(p) = LiveParam::from_path(path) {
         let mut m = *model;
         p.set(&mut m, value.as_f64());
@@ -354,6 +360,31 @@ fn lookup_mut<'a>(mut v: &'a mut toml::Value, segs: &[Seg]) -> Option<&'a mut to
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A value that is not finite is refused, whatever the parameter (live,
+    /// key table or rebuilt): the model stays loadable (review of #110,
+    /// remark 41).
+    #[test]
+    fn a_value_that_is_not_finite_is_refused() {
+        let model = PianoModel::default();
+        let paths = [
+            "compressor.ratio",
+            "compressor.threshold_db",
+            "compressor.attack_ms",
+            "compressor.release_ms",
+            "compressor.makeup_db",
+            "limiter_lookahead_ms",
+            "output_gain_db",
+            "hardness",
+        ];
+        for path in paths {
+            for v in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+                let e = set(&model, path, Value::Float(v)).expect_err(path);
+                assert!(e.starts_with(path), "{e}");
+            }
+            assert!(set(&model, path, Value::Float(2.0)).is_ok(), "{path}");
+        }
+    }
 
     #[test]
     fn every_parameter_reads_and_writes() {

@@ -221,3 +221,20 @@ fn a_live_edit_during_a_rebuild_replays_exactly() {
         assert_eq!(replayed, left, "{name}");
     }
 }
+
+/// A value that is not finite typed into a live setting (the compressor's
+/// ratio, the look-ahead) is refused: the model (what is saved) keeps the
+/// previous one, and the error says why (review of #110, remark 41).
+#[test]
+fn a_value_that_is_not_finite_keeps_the_previous_setting() {
+    use piano_params::Value;
+    let (mut control, _slot) = piano_control::new(PianoModel::default(), EngineConfig { max_block: BS, ..Default::default() });
+    control.set("compressor.ratio", Value::Float(6.0));
+    for path in ["compressor.ratio", "limiter_lookahead_ms"] {
+        let before = control.model();
+        control.set(path, Value::Float(f64::INFINITY));
+        assert_eq!(control.model(), before, "{path}");
+    }
+    assert_eq!(control.model().compressor.ratio, 6.0);
+    assert!(control.status().error.is_some_and(|e| e.contains("not a finite number")));
+}
