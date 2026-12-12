@@ -304,6 +304,26 @@ const PIN_SHIFT_GRAND: f64 = 0.7;
 /// gives way, the least that clears its neighbour's string.
 const PIN_PASS: f64 = 0.0004;
 const PIN_TURN: f64 = 0.25;
+/// The room a grand's tuning pins' bushings leave the plate over the pin
+/// block. On a Bechstein D 280 from above (0.6 mm a pixel, read off its
+/// keyboard) the struts' ridges part the pins' field, the nearest
+/// bushings 2 to 4 mm off a ridge's foot, and the first row stands well
+/// in front of the bar, the felt between: the pins leave the plate room,
+/// not the plate the pins. So here: the pins beside a ridge give way
+/// across, on their rows (their strings turning at the agraffe by that
+/// little), and a section's rows start that far in front of the bar's
+/// front edge where it lies over them (on a grand without a capo bar,
+/// whose bar stands 3 cm in front of the hammers at the treble wall, the
+/// plate's `BAR_TREBLE`: in the top treble, in front of the agraffes). The
+/// least of the photograph's reading.
+const PIN_PLATE_CLEAR: f64 = 0.002;
+/// Over how many unisons beside a ridge the pins' give-way fades out:
+/// the nearest gives way by what it lacks, the next ones by less and
+/// less, so that the field parts gradually and each unison's strings
+/// still pass its neighbours' pins (moving the nearest alone sent its
+/// far string 0.47 mm into the next unison's pin on the default grand).
+/// A drawing's choice, not a measured value.
+const PIN_RIDGE_SPREAD: f64 = 4.0;
 /// Under a capo bar ([`piano_core::structure::FrameParams::capo_bar`]) the
 /// strings bear on short bars of the plate in front of it, one to each
 /// group of that many unisons from their section's lowest, straight and
@@ -1626,17 +1646,54 @@ pub struct TuningPin {
 /// further from the agraffes per string (single strings alternating
 /// between two rows, the one next to the first unison in front, clear of
 /// that unison's nearer pin a row back), so that the farther pins'
-/// strings pass between the nearer pins. `ends` are the keys' [`string_ends`] from A0.
+/// strings pass between the nearer pins; a grand's clear of the plate's
+/// bar and ridges over the pin block ([`PIN_PLATE_CLEAR`]). `ends` are the
+/// keys' [`string_ends`] from A0.
 pub fn tuning_pins(model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds]) -> Vec<TuningPin> {
     let ay = |m: u8| ends[(m - 21) as usize].0.1;
     let bass = |m: u8| m < sb.main_bridge_from;
     let unison = (21..=108u8).find(|&m| model.note(m).strings > 1).unwrap_or(109);
     let grand = !sb.vertical;
+    // What of the plate lies over a grand's pin block (see [`PIN_PLATE_CLEAR`]).
+    let over = grand.then(|| plate::over_pins(model, sb, ends));
+    // Each key's rank among its section's keys of as many strings, and
+    // the parity of its first pin's row (see below).
+    let ranks: Vec<usize> = (21..=108u8)
+        .scan(0usize, |rank, m| {
+            let new = m == 21 || m == sb.main_bridge_from || sb.section_gap(m) > 0.0 || model.note(m).strings != model.note(m - 1).strings;
+            *rank = if new { 0 } else { *rank + 1 };
+            Some(*rank)
+        })
+        .collect();
+    let parity = |k: u8| if model.note(k).strings == 1 { (unison as i32 - 1 - k as i32).rem_euclid(2) as usize } else { ranks[(k - 21) as usize] % 2 };
     // A grand's main strings' pins stand in level rows across each section
-    // of strings: the first row's place (plate x), as near the keyboard as
-    // the section's rearmost string end asks ([`PIN_GAP_GRAND`] in front of
-    // an agraffe, [`PIN_GAP_CAPO`] in front of the capo bar).
+    // of strings, every unison taking the first rows of its own (every
+    // other one, a quincunx) that lie far enough in front of its strings'
+    // end ([`PIN_GAP_GRAND`] in front of an agraffe, [`PIN_GAP_CAPO`] in
+    // front of the capo bar; [`PIN_ROW_SLACK`] short of it at most), and in
+    // front of the bar's front edge (a key's pitch either side, see
+    // [`PIN_PLATE_CLEAR`]): a unison whose first row the bar lies over
+    // starts two rows further, the quincunx kept. `first_row(k, x)`:
+    // unison `k`'s first row, the rows starting at `x`.
     let first_gap = |k: u8| if duplex_at(model, sb, k).is_some() { PIN_GAP_CAPO } else { PIN_GAP_GRAND };
+    let end = |k: u8| ends[(k - 21) as usize].0 .0 - first_gap(k);
+    let bar_room = |k: u8| {
+        over.as_ref().map_or(f64::MAX, |o| [-0.015, 0.0, 0.015].map(|d| o.bar_front_at(ay(k) + d)).into_iter().fold(f64::MAX, f64::min) - PIN_BUSH_R - PIN_PLATE_CLEAR)
+    };
+    let first_row = |k: u8, x: f64| {
+        // (A row may stand [`PIN_ROW_SLACK`] of the rows' spacing short of
+        // its strings' end: a line of string ends that is level within
+        // less keeps all its unisons on the same rows, not the one
+        // rearmost key alone on the first. Never under the bar.)
+        let from = ((x - end(k)) / PIN_ROW_GRAND - PIN_ROW_SLACK).ceil().max(0.0) as usize;
+        let mut r = from + (from + parity(k)) % 2;
+        while x - PIN_ROW_GRAND * r as f64 > bar_room(k) && r < 40 {
+            r += 2;
+        }
+        r
+    };
+    // The first row's place (plate x): as near the keyboard as the
+    // section's rearmost string end asks.
     let level = |m: u8| {
         if m < sb.main_bridge_from {
             return None;
@@ -1644,17 +1701,11 @@ pub fn tuning_pins(model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds
         let starts = |k: u8| k == sb.main_bridge_from || sb.section_gap(k) > 0.0 || (model.frame.capo_bar && k == model.frame.capo_lowest());
         let first = (21..=m).rev().find(|&k| starts(k)).unwrap_or(21);
         let last = (m + 1..=108).find(|&k| starts(k)).map_or(108, |k| k - 1);
-        Some((first..=last).map(|k| ends[(k - 21) as usize].0 .0 - first_gap(k)).fold(f64::MIN, f64::max))
+        Some((first..=last).map(end).fold(f64::MIN, f64::max))
     };
     let mut pins = Vec::new();
-    // The key's rank among its section's keys of as many strings.
-    let mut rank = 0usize;
     for m in 21..=108u8 {
-        if m == 21 || m == sb.main_bridge_from || sb.section_gap(m) > 0.0 || model.note(m).strings != model.note(m - 1).strings {
-            rank = 0;
-        } else {
-            rank += 1;
-        }
+        let rank = ranks[(m - 21) as usize];
         let ((ax, _), (bx, by), _) = ends[(m - 21) as usize];
         // The keys' places across over an octave around it on its bridge,
         // fitted with a line: its even place and the pitch there.
@@ -1718,13 +1769,7 @@ pub fn tuning_pins(model: &PianoModel, sb: &SoundboardParams, ends: &[StringEnds
             // down, as on a grand.
             let back = match level(m) {
                 Some(x) => {
-                    let (parity, nth) = (row as usize % 2, row as usize / 2);
-                    // (A row may stand [`PIN_ROW_SLACK`] of the rows' spacing
-                    // short of that: a line of string ends that is level
-                    // within less keeps all its unisons on the same rows,
-                    // not the one rearmost key alone on the first.)
-                    let from = ((x - (ax - gap)) / rows - PIN_ROW_SLACK).ceil().max(0.0) as usize;
-                    let r0 = from + (from + parity) % 2;
+                    let (r0, nth) = (first_row(m, x), row as usize / 2);
                     (ax - (x - rows * (r0 + 2 * nth) as f64)) / ux.max(0.5)
                 }
                 None => gap + rows * row,
@@ -1763,13 +1808,66 @@ let across = mid * (pitch * PIN_SPREAD_GRAND / strings as f64).max(if g > UNISON
             pins.push(TuningPin { at: (line.0 - ux * back + nx * aside, line.1 - uy * back + ny * aside), hole, dir: (ux, uy), rise });
         }
     }
+    // A grand's: the pins beside a ridge of the plate give way across, on
+    // their rows, to their own strings' side of it (see [`PIN_PLATE_CLEAR`]),
+    // each unison's together, as they stand (so that its strings still pass
+    // its nearer pins as they did), and the next few unisons less and less
+    // (see [`PIN_RIDGE_SPREAD`]).
+    let unisons: Vec<std::ops::Range<usize>> = (21..=108u8)
+        .scan(0usize, |i, m| {
+            let r = *i..*i + model.note(m).strings as usize;
+            *i = r.end;
+            Some(r)
+        })
+        .collect();
+    let ridges = |pins: &mut [TuningPin]| {
+        let Some(o) = &over else { return false };
+        let need = o.ridge_w / 2.0 + PIN_BUSH_R + PIN_PLATE_CLEAR;
+        let mut moved = false;
+        for &(s, u, len) in &o.ridges {
+            let n = (-u.1, u.0);
+            let across = |q: (f64, f64)| (q.0 - s.0) * n.0 + (q.1 - s.1) * n.1;
+            // (From where the ridge leaves the bar forward, as far as it runs.)
+            let beside = |p: &TuningPin| (-PIN_BUSH_R..=len + PIN_BUSH_R).contains(&-((p.at.0 - s.0) * u.0 + (p.at.1 - s.1) * u.1));
+            for side in [1.0, -1.0] {
+                // The unisons on that side, their strings' side (their
+                // middle's hole), nearest first, and what each lacks.
+                let mut near: Vec<(f64, &std::ops::Range<usize>, f64)> = unisons
+                    .iter()
+                    .filter(|&r| !r.is_empty() && pins[r.clone()].iter().any(beside))
+                    .filter_map(|r| {
+                        let d = side * across(pins[(r.start + r.end) / 2].hole);
+                        let lack = pins[r.clone()].iter().filter(|p| beside(p)).map(|p| need - side * across(p.at)).fold(0.0f64, f64::max);
+                        (d > 0.0).then_some((d, r, lack))
+                    })
+                    .collect();
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let most = near.iter().map(|e| e.2).fold(0.0f64, f64::max);
+                if most < 1e-6 {
+                    continue;
+                }
+                for (rank, &(_, r, lack)) in near.iter().enumerate() {
+                    let by = lack.max(most * (1.0 - rank as f64 / PIN_RIDGE_SPREAD));
+                    if by > 1e-6 {
+                        for p in &mut pins[r.clone()] {
+                            p.at = (p.at.0 + n.0 * side * by, p.at.1 + n.1 * side * by);
+                        }
+                        moved = true;
+                    }
+                }
+            }
+        }
+        moved
+    };
+    ridges(&mut pins);
     // A grand's: whatever pin still stands in a string's way (strings that
-    // fan, sections that meet) steps aside from it, a few times over.
+    // fan, sections that meet) steps aside from it, a few times over,
+    // still clear of the ridges.
     if grand {
         let coil = PIN_R + PIN_WIRE + 0.0001;
         let need = PIN_R + PIN_PASS;
         for _ in 0..12 {
-            let mut moved = false;
+            let mut moved = ridges(&mut pins);
             for i in 0..pins.len() {
                 let p = pins[i];
                 let a = (p.at.0 + p.dir.1 * coil, p.at.1 - p.dir.0 * coil);
@@ -3472,6 +3570,79 @@ mod tests {
                 }
             }
             assert!(worst.0 == 0.0, "piano {i}: a damper's head {:.1} mm into the plate at {:?}", worst.0 * 1e3, worst.1);
+        }
+    }
+
+    /// The default grand and the Concert grand (whose C8 stands 9 mm from
+    /// the board's outline, its strings in sections under a capo bar), each with
+    /// its tuning pins, and the plate's top
+    /// over the pin block seen from above, as triangles (plate x along, y
+    /// across; world x is −y, world y is x), for [`covers`].
+    fn plates_over_pins() -> Vec<(PianoModel, Vec<TuningPin>, Vec<[(f32, f32); 3]>)> {
+        let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/instruments/Concert grand/concert_grand.toml");
+        [PianoModel::default(), piano_host::load_preset(&preset).unwrap()]
+            .into_iter()
+            .map(|m| {
+                let s = build(&m, None, &Options { lid: false, case: false, mics: false, ..options() });
+                let sb = m.soundboard.clone().unwrap().resolved();
+                let hx = hammer_x(&m, &sb);
+                let ends: Vec<_> = (21..=108u8).map(|k| string_ends(&m, &sb, hx, k)).collect();
+                let pins = tuning_pins(&m, &sb, &ends);
+                let iron = rgba(IRON, 1.0);
+                let tops = s
+                    .tris
+                    .chunks(3)
+                    .filter(|t| t.iter().all(|v| v.color == iron) && t.iter().any(|v| v.pos[2] as f64 > PIN_BLOCK_TOP + 0.002))
+                    .map(|t| [0, 1, 2].map(|k| (t[k].pos[1], -t[k].pos[0])))
+                    .collect();
+                (m, pins, tops)
+            })
+            .collect()
+    }
+
+    /// Whether the triangles `tops` cover `q`.
+    fn covers(tops: &[[(f32, f32); 3]], q: (f64, f64)) -> bool {
+        let q = (q.0 as f32, q.1 as f32);
+        tops.iter().any(|t| {
+            let d = (t[1].0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (t[1].1 - t[0].1);
+            if d.abs() < 1e-10 {
+                return false;
+            }
+            let b1 = ((q.0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (q.1 - t[0].1)) / d;
+            let b2 = ((t[1].0 - t[0].0) * (q.1 - t[0].1) - (q.0 - t[0].0) * (t[1].1 - t[0].1)) / d;
+            b1 >= 0.0 && b2 >= 0.0 && b1 + b2 <= 1.0
+        })
+    }
+
+    #[test]
+    fn the_plate_leaves_every_tuning_pin_room() {
+        // Nothing of the plate (the bar, the ridges across the pin block,
+        // the rim along the treble wall) over any pin's bushing, whole and
+        // with some room round it (the rim leaves 1 mm, the bar and the
+        // ridges [`PIN_PLATE_CLEAR`]), nor over a string among the pins,
+        // from its pin's side towards its hole as far as the rearmost pins
+        // beside it.
+        for (i, (m, pins, tops)) in plates_over_pins().iter().enumerate() {
+            let mut key = Vec::new();
+            for k in 21..=108u8 {
+                key.extend(std::iter::repeat_n(k, m.note(k).strings as usize));
+            }
+            for (j, p) in pins.iter().enumerate() {
+                for ring in 0..=6 {
+                    let r = (PIN_BUSH_R + 0.0007) * ring as f64 / 6.0;
+                    for k in 0..(1 + 8 * ring) {
+                        let a = std::f64::consts::TAU * k as f64 / (1 + 8 * ring) as f64;
+                        let q = (p.at.0 + r * a.cos(), p.at.1 + r * a.sin());
+                        assert!(!covers(tops, q), "piano {i}: the plate over pin {j}'s bushing (key {}) at {q:?}", key[j]);
+                    }
+                }
+                for k in 0..=40 {
+                    let f = k as f64 / 40.0;
+                    let q = (p.at.0 + (p.hole.0 - p.at.0) * f, p.at.1 - PIN_R + (p.hole.1 - p.at.1 + PIN_R) * f);
+                    let rearmost = pins.iter().filter(|o| (o.at.1 - q.1).abs() < 0.03).map(|o| o.at.0).fold(f64::MIN, f64::max);
+                    assert!(q.0 > rearmost || !covers(tops, q), "piano {i}: the plate over string {j} (key {}) at {q:?}", key[j]);
+                }
+            }
         }
     }
 
