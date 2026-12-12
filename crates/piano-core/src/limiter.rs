@@ -207,10 +207,7 @@ impl Limiter {
             }
         }
         self.channels = n;
-        let (ceiling, on, ahead) = match ceiling {
-            Some(c) if c.is_finite() && c > 0.0 => (c, true, ahead.min(self.fixed.unwrap_or(self.cap - 1))),
-            _ => (f32::INFINITY, false, 0),
-        };
+        let (ceiling, on, ahead) = self.settings(ceiling, ahead);
         self.now = ceiling;
         match self.fixed {
             // Applied when the next input sample leaves, D samples on.
@@ -290,6 +287,29 @@ impl Limiter {
             }
         }
         lowest
+    }
+
+    /// The ceiling (infinite: off), the switch and the look-ahead (at most
+    /// the fixed delay) for the settings asked.
+    fn settings(&self, ceiling: Option<f32>, ahead: usize) -> (f32, bool, usize) {
+        match ceiling {
+            Some(c) if c.is_finite() && c > 0.0 => (c, true, ahead.min(self.fixed.unwrap_or(self.cap - 1))),
+            _ => (f32::INFINITY, false, 0),
+        }
+    }
+
+    /// Back to silence with `ceiling` and `ahead` in force at once (as
+    /// [`Self::process_channels`] takes them), the delay kept (fixed or
+    /// not): the state of a limiter just made and given these settings,
+    /// nothing pending, no ramp under way. A host restarting the
+    /// transport. Allocates nothing.
+    pub fn reset_to(&mut self, ceiling: Option<f32>, ahead: usize) {
+        let (ceiling, on, ahead) = self.settings(ceiling, ahead);
+        self.now = ceiling;
+        self.on = on;
+        self.want = ahead;
+        self.unity_step = 0.0;
+        self.reset();
     }
 
     /// Puts the switch and a look-ahead in force.
@@ -845,5 +865,41 @@ mod tests {
         assert_eq!(&out[..1024], &x[..1024]);
         let worst = out[1024..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(worst <= c * (1.0 + 1e-6), "{worst}");
+    }
+
+    /// Reset with settings changes pending (fixed delay) or a crossfade
+    /// and a release under way (delay following the look-ahead): from then
+    /// on the output is that of a fresh limiter given the settings in force,
+    /// sample for sample (review of #110, remark 36).
+    #[test]
+    fn a_reset_starts_as_a_fresh_limiter_with_the_settings_in_force() {
+        let sr = 48_000.0;
+        let x: Vec<f32> = loud(sr, 4096).iter().map(|v| 4.0 * v).collect();
+        let c = Some(10f32.powf(-1.0 / 20.0));
+        for fixed in [false, true] {
+            let make = || {
+                let mut l = Limiter::new(sr);
+                if fixed {
+                    l.set_fixed_delay(Some(l.max_lookahead()));
+                }
+                l
+            };
+            let mut lim = make();
+            let max = lim.max_lookahead();
+            // Loud, 5 ms of look-ahead, then 0 asked 64 frames before the
+            // reset: pending under the fixed delay, crossfading otherwise.
+            run(&mut lim, &x[..2048], 64, |k| (c, if k < 1984 { max } else { 0 }));
+            lim.reset_to(c, 0);
+            let after = run(&mut lim, &x, 64, |_| (c, 0));
+            let fresh = run(&mut make(), &x, 64, |_| (c, 0));
+            assert_eq!(after, fresh, "fixed {fixed}");
+            // Switched off just before: comes back as a fresh limiter off.
+            let mut lim = make();
+            run(&mut lim, &x[..2048], 64, |k| (if k < 1984 { c } else { None }, max));
+            lim.reset_to(None, max);
+            let after = run(&mut lim, &x, 64, |_| (None, max));
+            let fresh = run(&mut make(), &x, 64, |_| (None, max));
+            assert_eq!(after, fresh, "fixed {fixed}, off");
+        }
     }
 }

@@ -185,14 +185,24 @@ impl EngineSlot {
         self.limiter.set_fixed_delay(held.then_some(d));
     }
 
-    /// The output stage back to silence, keeping its delay (fixed or not)
-    /// and its settings: the limiter's delay lines and pending changes, the
-    /// compressor's detector. A host resetting the processing without a
-    /// reactivation (playback restarted): what was buffered before does not
-    /// come out after. Allocates nothing.
+    /// The output stage back to silence, as made afresh with the settings
+    /// in force, keeping its delay (fixed or not): the limiter's delay
+    /// lines, pending changes and window, the compressor's detector, mix
+    /// and make-up. A host resetting the processing without a reactivation
+    /// (playback restarted): what was buffered before does not come out
+    /// after, and no ramp under way carries over. Allocates nothing.
     pub fn reset_output_stage(&mut self) {
-        self.limiter.reset();
-        self.compressor.reset();
+        let (ceiling, ahead) = self.limiter_settings();
+        self.limiter.reset_to(ceiling, ahead);
+        self.compressor.reset_to(&self.stage.compressor);
+    }
+
+    /// The limiter's ceiling (linear, None: off) and look-ahead (samples)
+    /// for the output stage's settings as they stand.
+    fn limiter_settings(&self) -> (Option<f32>, usize) {
+        let st = &self.stage;
+        let ceiling = (st.limiter >= 0.5).then(|| 10f32.powf(st.limiter_ceiling_db.min(0.0) as f32 / 20.0));
+        (ceiling, self.limiter.lookahead_samples(st.limiter_lookahead_ms))
     }
 
     /// The engine new notes go to.
@@ -448,10 +458,8 @@ impl EngineSlot {
                     span[c] = &mut o[from..to];
                 }
                 let span = &mut span[..n_ch];
-                let st = &self.stage;
-                squeezed = squeezed.max(self.compressor.process(span, &st.compressor));
-                let ceiling = (st.limiter >= 0.5).then(|| 10f32.powf(st.limiter_ceiling_db.min(0.0) as f32 / 20.0));
-                let ahead = self.limiter.lookahead_samples(st.limiter_lookahead_ms);
+                squeezed = squeezed.max(self.compressor.process(span, &self.stage.compressor));
+                let (ceiling, ahead) = self.limiter_settings();
                 lowest = lowest.min(self.limiter.process_channels(span, ceiling, ahead));
                 from = to;
             }

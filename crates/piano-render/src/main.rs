@@ -34,7 +34,9 @@ struct Cli {
     /// Apply the player's output stage as the preset sets it (compressor,
     /// limiter with its look-ahead), as the player and the plugin do, and
     /// print the output's integrated loudness (EBU R128). Without it the
-    /// file is the engines' output, nothing limited.
+    /// file is the engines' output, nothing limited. For midi, note and
+    /// sweep: replay always goes through the output stage the recording
+    /// had, as the player did.
     #[arg(long, global = true)]
     output_stage: bool,
 }
@@ -266,7 +268,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Cmd::Midi { input, output } => (midi_timeline(&input)?, output),
-        Cmd::Replay { dir, output } => return replay(&dir, &output, cli.threads),
+        Cmd::Replay { dir, output } => {
+            if cli.output_stage {
+                return Err("--output-stage is for midi, note and sweep: replay always goes through the output stage the recording had".into());
+            }
+            return replay(&dir, &output, cli.threads);
+        }
         Cmd::Note { output, note, velocity, hold } => {
             (vec![(0.0, Event::NoteOn { note, velocity }), (hold, Event::NoteOff { note, velocity: 64 })], output)
         }

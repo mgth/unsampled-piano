@@ -164,10 +164,12 @@ impl CompressorStage {
         10f64.powf(c.makeup_db.clamp(-24.0, 48.0) / 20.0)
     }
 
-    /// The detector back to rest (no reduction), the switch and the make-up
-    /// as they are: a host restarting the transport.
-    pub fn reset(&mut self) {
-        self.reduction_db = 0.0;
+    /// Back to the state of a stage just made with `c` (the settings in
+    /// force): the detector at rest, on and at its make-up if `c` is on,
+    /// else off, no ramp under way. A host restarting the transport.
+    /// Allocates nothing.
+    pub fn reset_to(&mut self, c: &Compressor) {
+        *self = Self::new(self.sample_rate, c);
     }
 
     /// Compresses the channels in place, all alike; returns the largest
@@ -330,5 +332,29 @@ mod tests {
             l
         };
         assert_eq!(render(64), render(128));
+    }
+
+    /// Reset mid-ramp (switched off, or on, or the make-up changed, 64
+    /// frames before): from then on the output is that of a fresh stage
+    /// made with the settings in force (review of #110, remark 36).
+    #[test]
+    fn a_reset_starts_as_a_fresh_stage_with_the_settings_in_force() {
+        let sr = 48_000.0;
+        let x = tone(sr, 0.9, 9600);
+        let on = Compressor { enabled: 1.0, makeup_db: 12.0, ..Compressor::OFF };
+        let louder = Compressor { makeup_db: 18.0, ..on };
+        for (before, now) in [(on, Compressor::OFF), (Compressor::OFF, on), (on, louder)] {
+            let mut st = CompressorStage::new(sr, &before);
+            let mut a = x[..4800].to_vec();
+            let (head, tail) = a.split_at_mut(4736);
+            st.process(&mut [head], &before);
+            st.process(&mut [tail], &now);
+            st.reset_to(&now);
+            let mut after = x.clone();
+            st.process(&mut [&mut after], &now);
+            let mut fresh = x.clone();
+            CompressorStage::new(sr, &now).process(&mut [&mut fresh], &now);
+            assert_eq!(after, fresh, "{} → {}", before.makeup_db, now.makeup_db);
+        }
     }
 }

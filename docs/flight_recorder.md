@@ -18,7 +18,7 @@ When the player stops (the window closed, Ctrl-C or SIGTERM), it writes them int
 unsampled-piano-render replay <folder> <out.wav>
 ```
 
-renders it again through a fresh engine slot (`piano_control::replay`), with the same blocks, events, rebuilt instruments injected where they came in, rate, threads and quality, so the engines finishing their notes after a rebuild and the limiter are there too; and compares the minute the player kept with its own render. The engine gives the same output whatever the thread count, so a replay that differs points at something the recording missed rather than at the engine's arithmetic.
+renders it again through a fresh engine slot (`piano_control::replay`), with the same blocks, events, rebuilt instruments injected where they came in, rate, threads and quality, so the engines finishing their notes after a rebuild and the output stage (compressor, limiter) are there too, always, as the player had them (`--output-stage` is for the other commands); and compares the minute the player kept with its own render. The engine gives the same output whatever the thread count, so a replay that differs points at something the recording missed rather than at the engine's arithmetic.
 
 The audio thread only ever tries the recorder's lock (it never waits and never allocates). A block it could not record is counted, and the folder then says `complete false`.
 
