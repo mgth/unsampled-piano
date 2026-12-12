@@ -1755,14 +1755,19 @@ impl Technician {
 /// third key, against 3.5). The two pianos differ by 20–25 % in their
 /// mid-range slope, the fit sits between them. The speed at velocity 100
 /// (2.8 m/s), where the felt and the brightness were set (docs/
-/// brightness.md), is kept: [`VelocityLaw::PLAYBACK`].
+/// brightness.md), is kept: [`VelocityLaw::PLAYBACK`], the default.
 ///
-/// The default follows instead the velocities a pianist's fingers produce
-/// (what a keyboard sends, what a Disklavier records): within recorded
-/// performances an onset gains 1.4–1.6 times as much per velocity step as
-/// on the played-back scale. Fitted on Liang's and MAESTRO's performances
-/// with velocity 60 kept at the played-back law's speed (tools/
-/// velocity_fit_pieces.py, docs/bench.md).
+/// A Disklavier records and plays back on one scale: the velocity is its
+/// hammer-speed sensor's reading, and playback drives the hammer to that
+/// speed. From 2026-10-24 to 2026-12-10 the default was a law fitted on
+/// recorded performances (0.205–5.6 m/s, curve 0.78, tools/
+/// velocity_fit_pieces.py), on the reading that fingers record on a
+/// steeper scale. Liang's pieces are played back, not played (their two
+/// takes have the same MIDI to the millisecond), and are as steep as
+/// MAESTRO's live ones: the steeper slope belongs to notes measured within
+/// a piece, mostly loud chord notes of the middle, which the faster law
+/// did not fix (docs/bench.md). That law stays an overlay:
+/// archive/presets/touch/recorded_performances.toml.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
 pub struct VelocityLaw {
@@ -1772,7 +1777,7 @@ pub struct VelocityLaw {
 }
 
 impl VelocityLaw {
-    pub const DEFAULT: Self = Self { vmin: 0.205, vmax: 5.6, curve: 0.78 };
+    pub const DEFAULT: Self = Self::PLAYBACK;
     /// The scale a Disklavier plays back (BiVib's and Liang's isolated notes).
     pub const PLAYBACK: Self = Self { vmin: 0.26, vmax: 4.4, curve: 0.75 };
     /// Fit of the Salamander layers (sampler velocity ranges), 1.4 dB rms.

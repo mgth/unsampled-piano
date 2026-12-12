@@ -362,7 +362,7 @@ The model plays every third key at BiVib's ten velocities (12 to 111), heard wit
 
 The model is shown with the velocity law fitted on these measurements (below). With the earlier law, an exponential from 0.6 to 4.2 m/s, its curve was a straight line in dB, 1.4–2.8 dB per 11 velocity steps, and its pp at velocity 12 was 7–11 dB louder than the Disklavier's: the Disklavier's curve falls faster at the soft end.
 
-**The fit.** `tools/velocity_fit.py` renders every third key at hammer speeds from 0.1 to 10 m/s, which gives the model's level against the speed, then searches the law v = vmin·(vmax/vmin)^(t^curve), t = (velocity − 1)/126, whose level re velocity 100 follows two Disklavier grands: BiVib's (ten velocities) and Liang's (isolated notes at 49, 80 and 96). The speed at velocity 100 is kept (2.8 m/s), where the felt and the brightness were set. The result is 0.26–4.4 m/s with curve 0.75 (`velocity.curve`, new): 2.4 dB rms over both pianos against 3.5 for the earlier law, and 2.4 for the best exponential. From the bass to the treble the curve above is within 1–2.5 dB of BiVib's. The two Disklaviers differ by 20–25 % in their mid-range slope (velocity 49 to 96, Liang: 9.0/11.5/15.8 dB, bass/middle/treble; BiVib 45 to 100: 9.4/10.7/14.6 dB), and the fit sits between them. Within performances the level now rises 1.1/2.0/2.7 dB per 10 velocity steps on the model against 1.8/3.0/3.2 on MAESTRO's Disklaviers (it was 0.9/1.6/2.2).
+**The fit.** `tools/velocity_fit.py` renders every third key at hammer speeds from 0.1 to 10 m/s, which gives the model's level against the speed, then searches the law v = vmin·(vmax/vmin)^(t^curve), t = (velocity − 1)/126, whose level follows two Disklavier grands: BiVib's (ten velocities, re velocity 100) and Liang's (isolated notes at 49 and 80, re 96, its loudest). The speed at velocity 100 is kept (2.8 m/s), where the felt and the brightness were set. The result is 0.26–4.4 m/s with curve 0.75 (`velocity.curve`, new): 2.4 dB rms over both pianos against 3.5 for the earlier law, and 2.4 for the best exponential. From the bass to the treble the curve above is within 1–2.5 dB of BiVib's. The two Disklaviers differ by 20–25 % in their mid-range slope (velocity 49 to 96, Liang: 9.0/11.5/15.8 dB, bass/middle/treble; BiVib 45 to 100: 9.4/10.7/14.6 dB), and the fit sits between them. Within performances the level now rises 1.1/2.0/2.7 dB per 10 velocity steps on the model against 1.8/3.0/3.2 on MAESTRO's Disklaviers (it was 0.9/1.6/2.2).
 
 The attack's brightening with velocity follows without being fitted: at velocity 12 the bass centroid is 51 % below that at 100 (Disklavier 52 %, earlier law 45 %), the middle 43 % (42 %).
 
@@ -381,10 +381,46 @@ On the notes a Disklavier plays back (BiVib, Liang's isolated notes) the model f
 | Liang, recording / model | −6.4 / −4.6 | +6.3 / +2.8 | +11.2 / +2.4 |
 | MAESTRO, recording / model | −7.7 / −5.1 | +5.5 / +3.7 | +9.5 / +5.6 |
 
-The velocity an instrument records under the fingers is a measurement, on another scale than the one it plays back. A single law cannot follow both. The default now follows the fingers (a keyboard played live, recorded performances); the played-back scale is `presets/touch/disklavier_playback.toml`, which the bench, `tools/velocity_bench.py` and `tools/pedal_bench.py` apply, their references being notes a Disklavier played back.
+The reading taken on 2026-10-24 was that the velocity an instrument records under the fingers is on another scale than the one it plays back, and a law fitted on the performances became the default: `archive/presets/touch/recorded_performances.toml`, 0.205–5.6 m/s, curve 0.78 (`tools/velocity_fit_pieces.py`, velocity 60 kept at 1.29 m/s; 2.0 dB rms against the performances, 2.2 with the played-back law). It was chosen after an A/B on MAESTRO.
 
-`presets/touch/recorded_performances.toml` is that law, the default since 2026-10-24 (chosen after a second A/B on MAESTRO and Liang's pieces; within Schubert's performance, middle notes at velocity 30–45 sit 1.2 dB lower, loud treble notes 0.4 dB higher). `tools/velocity_fit_pieces.py` fits it on the performances, keeping velocity 60 at the default law's speed (1.29 m/s, the mf timbre unchanged): 0.205–5.6 m/s, curve 0.78. The level against the performances is 2.0 dB rms, 2.2 with the default law. It is applied over an instrument as a listening preset is (`unsampled-piano-render --listening presets/touch/recorded_performances.toml`), and was chosen after an A/B on MAESTRO.
+### Back to the played-back scale (2026-12-10)
 
+That reading does not hold. A Disklavier records and plays back on one scale: the velocity is its hammer sensor's reading, and playback drives the hammer to it. Liang's pieces are played back, not played: their two takes (`_no-pedal`, `_sustain-pedal`) have the same notes, velocities and onsets to the millisecond. They are as steep as MAESTRO's live performances (middle 3.0 against 2.9 dB per 10 velocity steps). The steeper slope belongs to notes measured within a piece, not to the fingers. Heard live, the 5.6 m/s law gave a hard touch on MAESTRO's files.
+
+`tools/piece_bench.py` on Liang's four pieces without pedal (Concert grand, close microphones, studio; Chopin's model take kept only 9 attacks, misaligned by 58 ms, so the measure rests on Beethoven, Brahms and Ravel, ≈ 3 300 notes on both sides), partial-1 level at the onset, dB per 10 velocity steps:
+
+| | bass | middle | treble |
+|---|---|---|---|
+| recording | 2.0 | 3.0 | 3.9 |
+| played-back law, 0.26–4.4 m/s | 1.6 | 1.9 | 2.7 |
+| performances law, 0.205–5.6 m/s | 1.9 | 2.25 | 3.2 |
+| 0.205–4.5 m/s | 1.8 | 2.1 | 3.1 |
+
+The gap is in the loud chord notes of the middle. Recording minus model, played-back law, re each piece's notes at velocity 50–70 (dB):
+
+| middle | 40–49 | 50–70 | 71–80 | 81–90 | 91–108 |
+|---|---|---|---|---|---|
+| lone notes | −1.3 | −0.2 | +1.7 | +3.3 | — |
+| chord notes | −0.8 | +1.4 | +2.0 | +7.3 | +8.6 |
+| chord notes, partial 1 > 60 Hz from every partial of the others | −0.8 | +1.3 | +2.3 | +6.5 | +8.6 |
+
+The attack window (45 ms) does not resolve every chord: its Hann main lobe spans ±44 Hz, wider than the 3 % the bench keeps between partial 1 and the other notes' partials, and two such partials read differently with their relative phase (a two-note test, keys 49 and 51 at equal levels, moved partial 1 of 49 by 8.3 dB). The third row keeps the chord notes whose partial 1 lies more than 60 Hz from every partial of the notes struck with it, out of the main lobe: the gap stays (+6.5 dB at 81–90). It rests on few notes (28 at 81–90, 7 above), and the leak still adds to the spread of the other chord notes.
+
+The 5.6 m/s law takes the chord gap at 81–90 from +7.3 to +6.4 dB. It does so by widening the whole range: the two laws cross at velocity 62–63, the faster one is slower below (0.77 against 0.84 m/s at 40) and faster above, where it raises the loud lone notes as well, which were within 1–3 dB. It is not a saturation of the model: on isolated notes partial 1 rises steadily to 5.6 m/s (C4 +12.7 dB from velocity 60 to 127), and the limiter did not act (peaks under −1 dBFS). Why loud chords gain more on the real piano is not known.
+
+Brightness, share of 2–4 kHz at the onset of lone notes at f (velocity 81–127, dB):
+
+| | bass | middle | treble |
+|---|---|---|---|
+| recording | −20.2 | −14.2 | −18.1 |
+| played-back law | −17.1 | −18.1 | −21.2 |
+| performances law | −16.6 | −17.6 | −20.3 |
+
+In the middle and the treble the model brightens less with velocity than the recording whatever the law (centroid +4.2 to +5.0 % per 10 steps in the middle against +6.9). In the bass it is too bright at every velocity, and brightens too fast (centroid +11.8 % per 10 steps on the played-back law, +13.2 on the performances law, +9.5 recorded); the faster law makes it worse. Above velocity ~105 the performances say little: Liang's pieces stop at 108, and 0.6 % of MAESTRO's notes reach 105. The isolated notes go further, BiVib's to 111, and velocity 127 is the law's extrapolation either way.
+
+The default is again the played-back law (`VelocityLaw::PLAYBACK`). It is fitted on measured levels of isolated notes (BiVib's ten velocities, 12 to 111, re velocity 100; Liang's 49 and 80, re 96), on the scale both the Disklavier's files and its playback use; its speeds in m/s are the model's, anchored at velocity 100 on 2.8 m/s, the speed the felt and the brightness were set at (docs/brightness.md), not measured on the hammers. The loud chords of the middle and the bass's brightness are separate gaps, which the faster law hid in part on the level and worsened on the timbre.
+
+The performances law stays as an overlay, `archive/presets/touch/recorded_performances.toml`, in the source tree only (the installers copy `presets/`, not `archive/`). It is laid over an instrument, which keeps everything else (its tuning among them): `unsampled-piano-render --listening archive/presets/touch/recorded_performances.toml`, or the MCP's `load_preset` with its path, which reads a `touch/` folder as an overlay (`"as": "listening"` forces it for a file elsewhere).
 
 ## Channel-power protocol details
 
