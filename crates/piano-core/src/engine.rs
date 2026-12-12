@@ -650,6 +650,18 @@ impl Engine {
         &self.live
     }
 
+    /// The model an engine is built from to be this one as it stands: the
+    /// instrument's model with the live parameters as set (their base,
+    /// before the musician's controls), edits made after the build
+    /// included. What a flight recorder keeps for a rebuilt instrument.
+    pub fn live_source(&self) -> PianoModel {
+        let mut m = self.cfg.model;
+        for &p in LiveParam::ALL {
+            p.set(&mut m, p.get(&self.base));
+        }
+        m
+    }
+
     pub fn config(&self) -> &EngineConfig {
         &self.cfg
     }

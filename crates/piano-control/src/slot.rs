@@ -79,6 +79,9 @@ pub struct EngineSlot {
     /// from `ev_new[journal_from..]`, and whether an engine came in.
     journal_from: usize,
     swapped: bool,
+    /// The engine that came in, as built afresh would be it when it came
+    /// in (its live edits included, before the block's events).
+    swap_model: piano_core::params::PianoModel,
     /// Output of each replaced engine this block (as many channels as the
     /// caller's).
     out: [[Vec<f32>; MAX_CHANNELS]; SLOTS],
@@ -146,6 +149,7 @@ impl EngineSlot {
             ev_old: Vec::with_capacity(MAX_EVENTS),
             journal_from: 0,
             swapped: false,
+            swap_model: stage,
             out: std::array::from_fn(|_| std::array::from_fn(|_| vec![0.0; cfg.max_block])),
             pool,
             sample_rate: cfg.sample_rate,
@@ -220,12 +224,13 @@ impl EngineSlot {
     }
 
     /// What the last block applied, for a flight recorder: the engine that
-    /// came in at its start (its model), and its events as the engines got
+    /// came in at its start (the model to build it from, its live edits
+    /// made after the build included), and its events as the engines got
     /// them (the parameters edited, then the input, controllers mapped).
     /// Given to a fresh slot block for block, with the same engines
     /// [`EngineSlot::inject`]ed, they play the same output.
     pub fn journal(&self) -> (Option<&piano_core::params::PianoModel>, &[TimedEvent]) {
-        (self.swapped.then(|| &self.current.config().model), &self.ev_new[self.journal_from..])
+        (self.swapped.then_some(&self.swap_model), &self.ev_new[self.journal_from..])
     }
 
     /// Keeps a pedal's controller value, or its hold, for the next engine.
@@ -326,6 +331,7 @@ impl EngineSlot {
             // before it plays this block's events (they apply at their
             // frames, in `output_stage`).
             self.stage = *self.current.live_model();
+            self.swap_model = self.current.live_source();
         }
         self.journal_from = self.ev_new.len();
         while self.ev_new.len() < MAX_EVENTS / 2 {

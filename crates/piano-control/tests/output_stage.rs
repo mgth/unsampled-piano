@@ -171,3 +171,50 @@ fn a_reset_empties_the_output_stage_and_keeps_its_delay() {
         assert_eq!(slot.latency_for(&hot), delay);
     }
 }
+
+/// A live output-stage setting edited after a rebuild was asked for and
+/// before the new instrument came in (the worker applies it to the new
+/// engine): the flight recording keeps it with the swap, and its replay
+/// plays what was played, sample for sample (review of #110, remark 38).
+#[test]
+fn a_live_edit_during_a_rebuild_replays_exactly() {
+    use piano_params::Value;
+    let edits: [(&str, f64); 2] = [("limiter_lookahead_ms", 2.0), ("compressor.enabled", 1.0)];
+    for (name, value) in edits {
+        let model = PianoModel { output_gain_db: 12.0, ..PianoModel::default() };
+        let cfg = EngineConfig { max_block: BS, ..Default::default() };
+        let (mut control, mut slot) = piano_control::new(model, cfg);
+        let mut rec = piano_control::replay::Recording { cfg: EngineConfig { model, ..cfg }, runs: vec![], events: vec![], swaps: vec![] };
+        let (mut left, mut start, mut blocks) = (Vec::new(), 0u64, 0usize);
+        let mut play = |slot: &mut piano_control::EngineSlot, events: &[TimedEvent], rec: &mut piano_control::replay::Recording| {
+            let (mut l, mut r) = ([0.0f32; BS], [0.0f32; BS]);
+            slot.process_stereo(events, &mut l, &mut r);
+            let (swap, applied) = slot.journal();
+            if let Some(m) = swap {
+                rec.swaps.push((start, *m));
+            }
+            rec.events.extend(applied.iter().map(|e| (start + e.frame as u64, e.event)));
+            left.extend_from_slice(&l);
+            start += BS as u64;
+            blocks += 1;
+        };
+        // A rebuild asked for, then the live edit before it comes in.
+        control.set("hardness", Value::Float(0.8));
+        control.set(name, Value::Float(value));
+        let t = std::time::Instant::now();
+        while slot.current().instrument().model.hardness != 0.8 {
+            assert!(t.elapsed() < std::time::Duration::from_secs(20), "timed out");
+            play(&mut slot, &[], &mut rec);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!rec.swaps.is_empty(), "{name}: the rebuilt instrument came in");
+        let chord: Vec<TimedEvent> = [60, 64, 67, 72, 76].iter().map(|&note| TimedEvent { frame: 0, event: Event::NoteOn { note, velocity: 110 } }).collect();
+        for b in 0..40 {
+            play(&mut slot, if b == 0 { &chord } else { &[] }, &mut rec);
+        }
+        rec.runs = vec![(BS, blocks)];
+        let [replayed, _] = piano_control::replay::replay(&rec);
+        assert!(peak(&left) > 0.05, "{name}: the chord plays");
+        assert_eq!(replayed, left, "{name}");
+    }
+}
