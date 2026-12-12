@@ -164,6 +164,12 @@ impl CompressorStage {
         10f64.powf(c.makeup_db.clamp(-24.0, 48.0) / 20.0)
     }
 
+    /// The detector back to rest (no reduction), the switch and the make-up
+    /// as they are: a host restarting the transport.
+    pub fn reset(&mut self) {
+        self.reduction_db = 0.0;
+    }
+
     /// Compresses the channels in place, all alike; returns the largest
     /// gain reduction of the block (dB, ≥ 0), make-up apart.
     pub fn process(&mut self, out: &mut [&mut [f32]], c: &Compressor) -> f64 {

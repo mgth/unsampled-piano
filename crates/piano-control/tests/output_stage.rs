@@ -138,3 +138,36 @@ fn a_peek_leaves_the_counters_to_the_reader() {
     let again = control.status();
     assert_eq!((again.clipped, again.peak), (0, 0.0));
 }
+
+/// The host resets the processing without a reactivation (playback
+/// restarted) while a loud chord rings: what the output stage held does not
+/// come out; the delay's length of output after it is silent, whether the
+/// delay follows the look-ahead (2 ms) or is held (offline, 5 ms), and the
+/// delay is kept (review of #110, remark 34).
+#[test]
+fn a_reset_empties_the_output_stage_and_keeps_its_delay() {
+    for held in [false, true] {
+        let hot = PianoModel { output_gain_db: 12.0, limiter_lookahead_ms: 2.0, ..PianoModel::default() };
+        let cfg = EngineConfig { max_block: BS, ..Default::default() };
+        let (_control, mut slot) = piano_control::new(hot, cfg);
+        slot.hold_latency(held);
+        let delay = slot.latency_for(&hot);
+        assert_eq!(delay, if held { 240 } else { 96 });
+        let chord: Vec<TimedEvent> = [60, 64, 67, 72, 76].iter().map(|&note| TimedEvent { frame: 0, event: Event::NoteOn { note, velocity: 110 } }).collect();
+        for b in 0..40 {
+            let (mut l, mut r) = ([0.0f32; BS], [0.0f32; BS]);
+            slot.process_stereo(if b == 0 { &chord } else { &[] }, &mut l, &mut r);
+            if b == 39 {
+                assert!(peak(&l) > 0.05, "the chord rings before the reset");
+            }
+        }
+        slot.reset_output_stage();
+        let (mut l, mut r) = ([0.0f32; BS], [0.0f32; BS]);
+        slot.process_stereo(&[], &mut l, &mut r);
+        assert_eq!(peak(&l[..delay]), 0.0, "held {held}");
+        assert_eq!(peak(&r[..delay]), 0.0, "held {held}");
+        // The strings still ring: the sound comes back after the delay.
+        assert!(peak(&l[delay..]) > 0.0, "held {held}");
+        assert_eq!(slot.latency_for(&hot), delay);
+    }
+}

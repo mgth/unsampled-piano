@@ -185,6 +185,16 @@ impl EngineSlot {
         self.limiter.set_fixed_delay(held.then_some(d));
     }
 
+    /// The output stage back to silence, keeping its delay (fixed or not)
+    /// and its settings: the limiter's delay lines and pending changes, the
+    /// compressor's detector. A host resetting the processing without a
+    /// reactivation (playback restarted): what was buffered before does not
+    /// come out after. Allocates nothing.
+    pub fn reset_output_stage(&mut self) {
+        self.limiter.reset();
+        self.compressor.reset();
+    }
+
     /// The engine new notes go to.
     pub fn current(&self) -> &Engine {
         &self.current

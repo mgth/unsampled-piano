@@ -376,8 +376,8 @@ fn notes_expected(base_keys: usize, layers: usize) -> usize {
 ///   other (sympathetic resonance on).
 /// - Left out, as no event of the bench sets them off: the pedals (una
 ///   corda, half-blow, practice mute, the sustain pedal's travel and
-///   knock), a re-strike's repetition, and the host's limiter (not in the
-///   renders).
+///   knock), a re-strike's repetition, and the host's output stage: the
+///   limiter, its look-ahead and the compressor (not in the renders).
 /// - Left out as acting below the keys rendered: the bass hammers' laws
 ///   (hardness slope, felt exponent and core depth below C4).
 /// - Left out as acting after the attack measured: the Simple page's note
@@ -387,6 +387,8 @@ pub fn even_inputs(model: &PianoModel) -> Result<PianoModel, String> {
     let d = PianoModel::default();
     m.limiter = d.limiter;
     m.limiter_ceiling_db = d.limiter_ceiling_db;
+    m.limiter_lookahead_ms = d.limiter_lookahead_ms;
+    m.compressor = d.compressor;
     m.una_corda_softening = d.una_corda_softening;
     m.una_corda_shift = d.una_corda_shift;
     m.half_blow = d.half_blow;
@@ -469,6 +471,10 @@ mod tests {
         m.technician.unison.set(60, 0.5);
         m.limiter = 0.0;
         m.limiter_ceiling_db = -6.0;
+        m.limiter_lookahead_ms = 2.0;
+        m.compressor.enabled = 1.0;
+        m.compressor.makeup_db = 3.0;
+        m.compressor.ratio = 6.0;
         m.una_corda_softening = 0.2;
         m.half_blow = 0.3;
         m.mute_felt = 4.0;
@@ -480,7 +486,7 @@ mod tests {
         m.p_bass = 1.0;
         m.core_depth_bass = 3.0;
         m.macros.release = 1.0;
-        assert!(same(&m), "C4's tables, the limiter, the pedals, the repetition, the bass hammers, the note endings");
+        assert!(same(&m), "C4's tables, the output stage, the pedals, the repetition, the bass hammers, the note endings");
         // Inputs it does.
         let mut c6 = base;
         c6.technician.voicing.set(TREBLE_FROM, 0.1);

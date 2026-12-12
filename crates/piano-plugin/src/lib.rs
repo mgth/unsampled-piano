@@ -166,6 +166,15 @@ impl Plugin for Piano {
         true
     }
 
+    /// The host resets the processing without a reactivation (playback
+    /// restarted): the output stage's delay starts from silence again, its
+    /// latency kept.
+    fn reset(&mut self) {
+        if let Some(slot) = self.slot.as_mut() {
+            slot.reset_output_stage();
+        }
+    }
+
     fn process(
         &mut self,
         buffer: &mut Buffer,
