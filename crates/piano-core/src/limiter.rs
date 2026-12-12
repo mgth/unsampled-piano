@@ -22,7 +22,9 @@
 //! frame f brings the gain down along the ramp before f, as a look-ahead
 //! limiter whose threshold is automated does), and while on every sample
 //! that leaves is held to what it needs under its own frame's ceiling, so
-//! the ceiling holds whatever rounding does.
+//! the ceiling holds whatever rounding does. Samples that came in while off
+//! and that a longer delay replays once switched on are held to the
+//! ceiling asked now.
 //!
 //! The delay lines and the levels' history run all the time, the limiter
 //! off included. A change of the look-ahead (or the limiter switched on or
@@ -89,6 +91,8 @@ pub struct Limiter {
     delay: Box<[Vec<f32>; MAX_MICS]>,
     peaks: Vec<f32>,
     ceils: Vec<f32>,
+    /// The ceiling asked with the latest block (infinite: off).
+    now: f32,
     pos: usize,
     t: u64,
     channels: usize,
@@ -132,6 +136,7 @@ impl Limiter {
             delay: Box::new(std::array::from_fn(|_| vec![0.0; hist])),
             peaks: vec![0.0; hist],
             ceils: vec![f32::INFINITY; hist],
+            now: f32::INFINITY,
             pos: 0,
             t: 0,
             channels: 0,
@@ -206,6 +211,7 @@ impl Limiter {
             Some(c) if c.is_finite() && c > 0.0 => (c, true, ahead.min(self.fixed.unwrap_or(self.cap - 1))),
             _ => (f32::INFINITY, false, 0),
         };
+        self.now = ceiling;
         match self.fixed {
             // Applied when the next input sample leaves, D samples on.
             Some(d) => {
@@ -258,7 +264,7 @@ impl Limiter {
             let at = (self.pos + self.hist - delay) % self.hist;
             // Each sample held to its own frame's ceiling while on; off, the
             // gain's ramp back to 1 alone (the limiting fades out).
-            let held = |k: usize| if self.on { need(self.peaks[k], self.ceils[k]) } else { 1.0 };
+            let held = |k: usize| if self.on { need(self.peaks[k], self.ceiling_of(k)) } else { 1.0 };
             let mut g = self.gain.min(held(at));
             if self.fade_left > 0 {
                 // Each tap under its own samples' ceilings.
@@ -354,9 +360,19 @@ impl Limiter {
         let back = (2 * self.ahead) as u64;
         for k in end.saturating_sub(back)..end {
             let at = (self.pos + self.hist - (self.t + self.cap as u64 - k) as usize) % self.hist;
-            let n = need(self.peaks[at], self.ceils[at]);
+            let n = need(self.peaks[at], self.ceiling_of(at));
             self.push(k, n);
         }
+    }
+
+    /// The ceiling a sample in the history is held to. One that came in
+    /// while off (infinite) takes the ceiling asked now when the delay
+    /// follows the look-ahead: switched on, the new delay replays it. With
+    /// a fixed delay the switch reaches the output with its own frame, so
+    /// no sample that came in while off leaves while on.
+    fn ceiling_of(&self, k: usize) -> f32 {
+        let c = self.ceils[k];
+        if c.is_infinite() && self.fixed.is_none() { self.now } else { c }
     }
 
     /// Back to silence at unity gain, every channel.
@@ -813,5 +829,21 @@ mod tests {
             assert!(lowered[k + l].abs() <= plain[k + l].abs() + 1e-6, "frame {k}");
         }
         assert!(lowered[f + l..].iter().all(|v| v.abs() <= 0.5 * (1.0 + 1e-6)));
+    }
+
+    /// Switched on during a loud passage with a look-ahead: the new delay
+    /// replays samples that came in while off; they too leave under the
+    /// ceiling, crossfade included (review of #110, remark 32).
+    #[test]
+    fn switched_on_the_replayed_samples_stay_under_the_ceiling() {
+        let sr = 48_000.0;
+        let x: Vec<f32> = loud(sr, 8192).iter().map(|v| 10.0 * v).collect();
+        let c = 10f32.powf(-1.0 / 20.0);
+        let mut lim = Limiter::new(sr);
+        let l = lim.max_lookahead();
+        let out = run(&mut lim, &x, 64, |k| (if k < 1024 { None } else { Some(c) }, l));
+        assert_eq!(&out[..1024], &x[..1024]);
+        let worst = out[1024..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(worst <= c * (1.0 + 1e-6), "{worst}");
     }
 }

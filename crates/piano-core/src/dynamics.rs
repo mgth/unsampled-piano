@@ -192,7 +192,12 @@ impl CompressorStage {
             self.wet = self.smooth * self.wet + (1.0 - self.smooth) * target_wet;
             self.makeup = self.smooth * self.makeup + (1.0 - self.smooth) * makeup_target;
             if !on && self.wet < 1e-6 {
+                // Out: back to the state of a stage off, whatever the
+                // block boundaries; the rest passes untouched.
                 self.wet = 0.0;
+                self.reduction_db = 0.0;
+                self.makeup = 1.0;
+                break;
             }
             let g = 1.0 + self.wet * (10f64.powf(self.reduction_db / 20.0) * self.makeup - 1.0);
             for o in out.iter_mut() {
@@ -299,5 +304,25 @@ mod tests {
         st.process(&mut [&mut l, &mut r], &c);
         let want = 0.1 * 10f32.powf(12.0 / 20.0);
         assert!((l[0] - want).abs() < 1e-4 && (l[479] - want).abs() < 1e-4, "{} {}", l[0], l[479]);
+    }
+
+    /// Switched off, then on again once the fade is over: the same audio
+    /// whatever the block size (review of #110, remark 33).
+    #[test]
+    fn switching_back_on_does_not_depend_on_the_blocks() {
+        let sr = 44_100.0;
+        let x = tone(sr, 0.9, 20_000);
+        let on = Compressor { enabled: 1.0, ..Compressor::OFF };
+        let render = |block: usize| {
+            let mut st = CompressorStage::new(sr, &on);
+            let mut l = x.clone();
+            for (b, c) in l.chunks_mut(block).enumerate() {
+                let f = b * block;
+                let set = if (2048..14_336).contains(&f) { Compressor::OFF } else { on };
+                st.process(&mut [c], &set);
+            }
+            l
+        };
+        assert_eq!(render(64), render(128));
     }
 }
