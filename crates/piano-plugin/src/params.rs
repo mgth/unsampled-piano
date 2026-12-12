@@ -90,6 +90,7 @@ pub fn fill_missing_output_stage(state: &mut PluginState) {
 fn unit_suffix(unit: &'static str) -> &'static str {
     match unit {
         "dB" => " dB",
+        "dBFS" => " dBFS",
         "Hz" => " Hz",
         "ms" => " ms",
         "s" => " s",
@@ -97,6 +98,9 @@ fn unit_suffix(unit: &'static str) -> &'static str {
         "kg" => " kg",
         "N" => " N",
         "N·s/m" => " N·s/m",
+        "Pa·s/m" => " Pa·s/m",
+        "mm" => " mm",
+        "dB/oct" => " dB/oct",
         _ => "",
     }
 }
@@ -144,6 +148,21 @@ unsafe impl Params for PianoParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every host parameter shows its registered unit (the limiter's
+    /// ceiling and the compressor's threshold in dBFS, the look-ahead in
+    /// ms, and the mute's felt in mm, the slopes in dB/oct, the impedances
+    /// in Pa·s/m that were missing before; review of #110, remark 40).
+    #[test]
+    fn every_host_parameter_shows_its_unit() {
+        let params = PianoParams::default();
+        let registry = Registry::new();
+        for (id, p) in &params.live {
+            let unit = registry.get(id.path()).unwrap().meta.unit;
+            let shown = if unit.is_empty() { String::new() } else { format!(" {unit}") };
+            assert_eq!(nice_plug::prelude::Param::unit(p), shown, "{}", id.path());
+        }
+    }
 
     /// A project saved before `shank_freq_mid` existed keeps its uniform
     /// shank (the field reads 0); a new one keeps the stiffer middle.

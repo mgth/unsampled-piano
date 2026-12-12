@@ -37,7 +37,7 @@ The distance to the system's other sounds that remains is the instrument's dynam
 
 ## The indicators
 
-The last stage of the audio path (`EngineSlot`, after the engines finishing their notes are added) counts the samples above full scale and keeps the output's peak. The controller's status carries them (`Status::clipped`, `peak`, since the last status), with the limiter's and the compressor's largest gain reductions (`limiting_db`, `compression_db`) and the loudness (`short_term_lufs`, `integrated_lufs`).
+The last stage of the audio path (`EngineSlot`, after the engines finishing their notes are added) counts the samples above full scale and keeps the output's peak. The controller's status carries them (`Status::clipped`, `peak`, since the last status), with the limiter's and the compressor's largest gain reductions (`limiting_db`, `compression_db`; the compressor's as heard, through its on/off mix, make-up apart) and the loudness (`short_term_lufs`, `integrated_lufs`).
 
 - In the interface, the status bar shows the loudness on its first row; below it, on a row of their own that wraps when the window is narrow, a red **CLIP** for three seconds after samples went over (their count and the peak on hover), **Compressor −x dB** and **Limiter −x dB** while they work, and the warnings.
 - The player without a window adds them to its load report. A status read takes the counters and peaks since the last one, for the one reader that shows them (the status bar, the report); queries that only look (a rebuild under way, a build's time, the MCP server's `status`) use `status_peek`, which leaves them.
@@ -85,7 +85,7 @@ Measured with `unsampled-piano-render --output-stage` (the Concert grand, its de
 
 The defaults bring the pieces 2–6 dB up and halve the spread between soft and loud (from 8.6 to 4.6 LU). Reaching the system's sounds (−14 LUFS) takes the loud setting: the limiter then takes up to 6–11 dB off the loudest attacks, smoothly thanks to the look-ahead, but the attacks lose their weight. Neither setting has been judged by ear yet.
 
-Tests: `dynamics` in piano-core (the static curve, its knee; a steady tone settles on the curve; off is transparent, switching does not jump; switching off a heavy setting does not overshoot; switched off then on again, the audio does not depend on the block size; a preset that has it on starts on), `tests/output_stage.rs` in piano-control (the compressor and the look-ahead through the slot, the loudness in the status and its reset) and the plugin's restore test (an old project reads the compressor off and no look-ahead).
+Tests: `dynamics` in piano-core (the static curve, its knee; a steady tone settles on the curve; off is transparent, switching does not jump; switching off a heavy setting does not overshoot; switched off then on again, the audio does not depend on the block size; the reduction reported goes through the mix, either way it is switched; a preset that has it on starts on), `tests/output_stage.rs` in piano-control (the compressor and the look-ahead through the slot, the loudness in the status and its reset) and the plugin's restore test (an old project reads the compressor off and no look-ahead).
 
 ## Limits
 

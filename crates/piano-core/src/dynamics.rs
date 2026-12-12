@@ -173,7 +173,8 @@ impl CompressorStage {
     }
 
     /// Compresses the channels in place, all alike; returns the largest
-    /// gain reduction of the block (dB, ≥ 0), make-up apart.
+    /// gain reduction of the block (dB, ≥ 0) as heard: through the mix
+    /// while it fades in or out, make-up apart.
     pub fn process(&mut self, out: &mut [&mut [f32]], c: &Compressor) -> f64 {
         let on = Self::usable(c);
         if on {
@@ -207,11 +208,13 @@ impl CompressorStage {
                 self.makeup = 1.0;
                 break;
             }
-            let g = 1.0 + self.wet * (10f64.powf(self.reduction_db / 20.0) * self.makeup - 1.0);
+            let squeeze = 10f64.powf(self.reduction_db / 20.0);
+            let g = 1.0 + self.wet * (squeeze * self.makeup - 1.0);
             for o in out.iter_mut() {
                 o[t] = (o[t] as f64 * g) as f32;
             }
-            most = most.max(-self.reduction_db);
+            // The reduction heard: through the mix, make-up apart.
+            most = most.max(-20.0 * (1.0 + self.wet * (squeeze - 1.0)).log10());
         }
         most
     }
@@ -356,5 +359,30 @@ mod tests {
             CompressorStage::new(sr, &now).process(&mut [&mut fresh], &now);
             assert_eq!(after, fresh, "{} → {}", before.makeup_db, now.makeup_db);
         }
+    }
+
+    /// The reduction reported is the one heard: switched off during
+    /// silence, a loud chord 100 ms later reports only what the fading mix
+    /// lets through; switched on, it grows with the mix (review of #110,
+    /// remark 39).
+    #[test]
+    fn the_reported_reduction_goes_through_the_mix() {
+        let sr = 48_000.0;
+        let on = Compressor { enabled: 1.0, threshold_db: -30.0, ratio: 8.0, attack_ms: 1.0, makeup_db: 0.0, ..Compressor::OFF };
+        let loud = tone(sr, 0.9, 4800);
+        // Off: 100 ms of silence, then the chord.
+        let mut st = CompressorStage::new(sr, &on);
+        st.process(&mut [&mut vec![0.0f32; 4800]], &Compressor::OFF);
+        let mut x = loud.clone();
+        let reported = st.process(&mut [&mut x], &Compressor::OFF);
+        let heard = x.iter().zip(&loud).filter(|(_, b)| b.abs() > 0.1).map(|(a, b)| -20.0 * (a.abs() / b.abs()).log10() as f64).fold(0.0, f64::max);
+        assert!(reported <= heard + 1e-3 && reported < 0.1, "reported {reported} dB, heard {heard} dB");
+        // On from off: the first samples' mix is small, the report grows
+        // with it and stays within what is heard.
+        let mut st = CompressorStage::new(sr, &Compressor::OFF);
+        let mut x = loud[..48].to_vec();
+        let reported = st.process(&mut [&mut x], &on);
+        let heard = x.iter().zip(&loud).filter(|(_, b)| b.abs() > 0.1).map(|(a, b)| -20.0 * (a.abs() / b.abs()).log10() as f64).fold(0.0, f64::max);
+        assert!(reported <= heard + 1e-3 && reported > 0.0, "reported {reported} dB, heard {heard} dB");
     }
 }
