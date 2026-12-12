@@ -63,7 +63,8 @@ LISTENING = [os.path.join(ROOT, "archive", "presets", "listening", "Microphones"
 
 # The notes the references hold were played back by their instruments (the
 # Disklavier's scale, BiVib's measured velocities): the model plays them on
-# that scale, not on its default (a pianist's fingers).
+# that scale. It is the default law again (since 2026-12-10); the overlay
+# keeps it pinned whatever the instrument preset sets.
 PLAYBACK = os.path.join(ROOT, "archive", "presets", "touch", "disklavier_playback.toml")
 
 def playback_args():

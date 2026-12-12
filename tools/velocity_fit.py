@@ -28,9 +28,13 @@ def main():
     ap.add_argument("--liang", help="Liang's isolated-note recording, without extension (…/isolated-note_no-pedal)")
     ap.add_argument("--liang-weight", type=float, default=1.0, help="weight of a Liang key against a BiVib key")
     a = ap.parse_args()
-    out = os.path.join(b.ROOT, "out", "velocity", "fit"); os.makedirs(out, exist_ok=True)
+    # The probes are labelled with the exponential law (curve 1): the preset
+    # sets the curve, else the renderer would take the default's. The cache
+    # is named after the probe law, so renders made under another curve are
+    # never reused.
+    out = os.path.join(b.ROOT, "out", "velocity", "fit", f"probe_{WIDE[0]}_{WIDE[1]}_curve1"); os.makedirs(out, exist_ok=True)
     preset = os.path.join(out, "wide.toml")
-    open(preset, "w").write(f"[velocity]\nvmin = {WIDE[0]}\nvmax = {WIDE[1]}\n")
+    open(preset, "w").write(f"[velocity]\nvmin = {WIDE[0]}\nvmax = {WIDE[1]}\ncurve = 1.0\n")
     probe = list(range(1, 128, 6)) + [127]
     exe = os.path.join(b.ROOT, "target", "release", "unsampled-piano-render")
     def render(j):

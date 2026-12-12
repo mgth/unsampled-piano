@@ -1,11 +1,14 @@
-# Touch for MIDI recorded from a pianist (Disklavier performances: MAESTRO,
-# competition and concert files; a keyboard played live): the default
-# velocity law since 2026-10-24, kept here to select it explicitly over an
-# instrument that sets another. Within Liang's and MAESTRO's performances
-# the level of an onset gains 1.4–1.6 times as much per velocity step as on
-# the scale a Disklavier plays back (presets/touch/disklavier_playback.toml).
-# Fitted on those performances with velocity 60 kept where it was
-# (tools/velocity_fit_pieces.py, docs/bench.md).
+# Touch fitted on recorded performances (Liang's and MAESTRO's Disklavier
+# files), the default velocity law from 2026-10-24 to 2026-12-10, kept to
+# select it explicitly. Within those performances the level of an onset
+# gains 1.4–1.6 times as much per velocity step as on the scale a Disklavier
+# plays back (archive/presets/touch/disklavier_playback.toml); fitted on
+# them with velocity 60 kept where it was (tools/velocity_fit_pieces.py).
+# That gap was read as the fingers recording on another scale; it comes
+# from notes measured within pieces (Liang's are played back and as steep),
+# mostly loud chord notes of the middle, which this law does not fix, and it
+# brightens the bass further (docs/bench.md, "Back to the played-back
+# scale"). Velocity 127 is an extrapolation: no performance goes past ~110.
 [velocity]
 vmin = 0.205
 vmax = 5.6
