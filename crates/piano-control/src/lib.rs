@@ -422,7 +422,11 @@ fn worker(
             pending = Some(p);
             continue;
         }
+        // The live edits made meanwhile, its smoothed stages settled on
+        // them: it starts as an engine built with them (a flight recording
+        // keeps that model, `Engine::live_source`, and replays it).
         engine.set_live(&edited.lock().unwrap());
+        engine.settle_live();
         // Hand it over; the audio side takes it at its next block.
         loop {
             match engines.push(engine) {

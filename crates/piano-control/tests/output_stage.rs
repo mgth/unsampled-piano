@@ -172,16 +172,19 @@ fn a_reset_empties_the_output_stage_and_keeps_its_delay() {
     }
 }
 
-/// A live output-stage setting edited after a rebuild was asked for and
-/// before the new instrument came in (the worker applies it to the new
-/// engine): the flight recording keeps it with the swap, and its replay
-/// plays what was played, sample for sample (review of #110, remark 38).
+/// A live setting edited after a rebuild was asked for and before the new
+/// instrument came in (the worker applies it to the new engine, its gain
+/// and equaliser settled on it): the flight recording keeps it with the
+/// swap, and its replay plays what was played, sample for sample: the
+/// output stage's look-ahead and compressor, the engine's output gain and
+/// equaliser (review of #110, remark 38).
 #[test]
 fn a_live_edit_during_a_rebuild_replays_exactly() {
     use piano_params::Value;
-    let edits: [(&str, f64); 2] = [("limiter_lookahead_ms", 2.0), ("compressor.enabled", 1.0)];
+    let edits: [(&str, f64); 4] = [("limiter_lookahead_ms", 2.0), ("compressor.enabled", 1.0), ("output_gain_db", 0.0), ("eq.b2.gain_db", 12.0)];
     for (name, value) in edits {
-        let model = PianoModel { output_gain_db: 12.0, ..PianoModel::default() };
+        let mut model = PianoModel { output_gain_db: 12.0, ..PianoModel::default() };
+        model.eq.enabled = 1.0;
         let cfg = EngineConfig { max_block: BS, ..Default::default() };
         let (mut control, mut slot) = piano_control::new(model, cfg);
         let mut rec = piano_control::replay::Recording { cfg: EngineConfig { model, ..cfg }, runs: vec![], events: vec![], swaps: vec![] };

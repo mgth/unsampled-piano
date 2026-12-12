@@ -650,6 +650,16 @@ impl Engine {
         &self.live
     }
 
+    /// The smoothed stages (the output gain, the equaliser) at their live
+    /// targets at once, as an engine built with these live settings starts:
+    /// for an engine that has not played yet and whose live settings were
+    /// set after its build (a rebuilt instrument, edits made meanwhile), so
+    /// that it starts as one built from [`Self::live_source`] would.
+    pub fn settle_live(&mut self) {
+        self.gain = db_to_gain(self.live.output_gain_db + OUTPUT_LEVEL_DB);
+        self.eq = crate::eq::EqStage::settled(self.cfg.sample_rate, &self.live.eq);
+    }
+
     /// The model an engine is built from to be this one as it stands: the
     /// instrument's model with the live parameters as set (their base,
     /// before the musician's controls), edits made after the build
