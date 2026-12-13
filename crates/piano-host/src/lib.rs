@@ -249,12 +249,15 @@ mod tests {
     /// A preset with an equaliser value that is not finite does not load:
     /// the error names the field.
     #[test]
-    fn a_non_finite_equaliser_value_is_an_error_naming_it() {
+    fn a_non_finite_output_stage_value_is_an_error_naming_it() {
         for (text, field) in [
             ("[eq.b2]\ngain_db = nan\n", "eq.b2.gain_db"),
             ("[eq.low]\nfreq = inf\n", "eq.low.freq"),
             ("[eq.high]\nq = -inf\n", "eq.high.q"),
             ("[eq]\nenabled = nan\n", "eq.enabled"),
+            ("[compressor]\nratio = nan\n", "compressor.ratio"),
+            ("[compressor]\nmakeup_db = inf\n", "compressor.makeup_db"),
+            ("limiter_lookahead_ms = nan\n", "limiter_lookahead_ms"),
         ] {
             let e = toml::from_str::<PianoModel>(text).unwrap_err().to_string();
             assert!(e.contains(field), "{text:?}: {e}");

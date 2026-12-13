@@ -40,13 +40,16 @@ const PRESSURE_GAIN: f32 = 1.0 / 15.0;
 const SILENCE_ENERGY: f32 = (1e-5 / FORCE_GAIN) * (1e-5 / FORCE_GAIN);
 /// Below this mic energy and without input, the soundboard sleeps.
 const BOARD_SILENCE: f32 = (1e-6 / PRESSURE_GAIN) * (1e-6 / PRESSURE_GAIN);
-/// Level at output_gain_db 0 (dB), on top of the gains above: performances
-/// sit near −20 LUFS and peak a few dB under full scale, as unprocessed
-/// recordings of real grands do (SMD: −20 to −23 LUFS, peaks at −2 dBFS);
-/// they sat 9 dB lower, far under the system's other sounds. Loud treble
-/// chords can pass full scale: the output limiter catches them
-/// (docs/limiter.md).
-const OUTPUT_LEVEL_DB: f64 = 9.0;
+/// Level at output_gain_db 0 (dB), on top of the gains above: that of a real
+/// piano recorded at one gain set for its loudest playing. With the mixed
+/// microphones, pieces of MAPS ENSTDkCl (one recording gain for all, loudest
+/// peak −2.8 dBFS) come within −0.5 to +1.9 dB of the recordings' loudness
+/// (−17 to −26 LUFS from loud to soft), and the loudest peak reaches the
+/// limiter's ceiling (tools/output_level.py). Raised from 9 dB by 3 dB when
+/// the microphone set-ups had been levelled down to the concert set-up's
+/// loudness (−7.4 to −9.8 dB): a level louder still sends the loud pieces
+/// into the limiter (docs/limiter.md).
+const OUTPUT_LEVEL_DB: f64 = 12.0;
 /// Time constant (s) of the output gain smoothing.
 const GAIN_SMOOTHING: f64 = 0.02;
 /// Pending frame knocks (keybed, pedal) at a time.
@@ -645,6 +648,28 @@ impl Engine {
     /// The live parameters as they stand (the musician's controls applied).
     pub fn live_model(&self) -> &PianoModel {
         &self.live
+    }
+
+    /// The smoothed stages (the output gain, the equaliser) at their live
+    /// targets at once, as an engine built with these live settings starts:
+    /// for an engine that has not played yet and whose live settings were
+    /// set after its build (a rebuilt instrument, edits made meanwhile), so
+    /// that it starts as one built from [`Self::live_source`] would.
+    pub fn settle_live(&mut self) {
+        self.gain = db_to_gain(self.live.output_gain_db + OUTPUT_LEVEL_DB);
+        self.eq = crate::eq::EqStage::settled(self.cfg.sample_rate, &self.live.eq);
+    }
+
+    /// The model an engine is built from to be this one as it stands: the
+    /// instrument's model with the live parameters as set (their base,
+    /// before the musician's controls), edits made after the build
+    /// included. What a flight recorder keeps for a rebuilt instrument.
+    pub fn live_source(&self) -> PianoModel {
+        let mut m = self.cfg.model;
+        for &p in LiveParam::ALL {
+            p.set(&mut m, p.get(&self.base));
+        }
+        m
     }
 
     pub fn config(&self) -> &EngineConfig {

@@ -134,9 +134,11 @@ pub struct PianoUi {
     /// CPU load shown: the peak over the last second (the status gives the
     /// peak since it was last read).
     load: LoadMeter,
-    /// Clipping seen (held a few seconds), the limiter's reduction.
+    /// Clipping seen (held a few seconds), the limiter's and the
+    /// compressor's reductions.
     clip: Hold,
     limiting: LoadMeter,
+    compressing: LoadMeter,
     host_page: Option<Box<dyn HostPage>>,
     host_bar: Option<Box<dyn HostBar>>,
 }
@@ -217,6 +219,7 @@ impl PianoUi {
             load: LoadMeter::default(),
             clip: Hold::default(),
             limiting: LoadMeter::default(),
+            compressing: LoadMeter::default(),
             host_page: None,
             host_bar: None,
         }
@@ -426,13 +429,55 @@ impl PianoUi {
                 ui.label(format!("{} voices", status.voices));
                 ui.separator();
                 ui.label(format!("CPU {:.0} %", 100.0 * self.load.update(status.load))).on_hover_text("Audio callback time over buffer duration, peak of the last second");
-                let limiting = self.limiting.update(status.limiting_db);
-                if limiting > 0.05 {
+                if let Some(short) = status.short_term_lufs {
                     ui.separator();
+                    let show = |v: f32| if v > -70.0 { format!("{v:.1} LUFS") } else { "— LUFS".into() };
+                    let integrated = status.integrated_lufs.map_or("nothing yet".into(), show);
+                    let meter = ui.add(egui::Label::new(show(short)).sense(egui::Sense::click())).on_hover_text(format!(
+                        "Loudness of the output over the last 3 s (EBU R128 short-term). Integrated since the last reset: {integrated}; \
+                         click to start it again.\n\nA real piano recorded at one fixed gain sits at −19 to −27 LUFS from loud to soft \
+                         pieces, its peaks about 20 dB above. Records and the system's sounds sit at −14 LUFS or louder because they \
+                         are compressed and limited: the compressor and the limiter's look-ahead (Player page) do that, when asked."
+                    ));
+                    if meter.clicked() {
+                        control.reset_loudness();
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.hyperlink_to("Support on Ko-fi", KOFI)
+                        .on_hover_text("Unsampled Piano is free software: a coffee keeps it going");
+                    widgets::heart(ui);
+                });
+            });
+            // What comes and goes (gain reductions, clipping, warnings) on a
+            // row of its own, always there and one line high, even empty:
+            // the panels above never move when an indicator comes or goes
+            // (a key held in the 3D view stays under the pointer). At the
+            // narrowest editor the first row keeps its place; the error, the
+            // only long text, is cut to the width left (whole on hover).
+            let compressing = self.compressing.update(status.compression_db);
+            let limiting = self.limiting.update(status.limiting_db);
+            let clipped = self.clip.update(status.clipped);
+            let row = ui.spacing().interact_size.y;
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_height(row);
+                let mut first = true;
+                if compressing > 0.05 {
+                    if !std::mem::replace(&mut first, false) {
+                        ui.separator();
+                    }
+                    ui.label(format!("Compressor -{compressing:.1} dB")).on_hover_text("The compressor's largest gain reduction in the last second, before its make-up gain.");
+                }
+                if limiting > 0.05 {
+                    if !std::mem::replace(&mut first, false) {
+                        ui.separator();
+                    }
                     ui.label(format!("Limiter -{limiting:.1} dB")).on_hover_text("The output limiter lowered the level by this much in the last second, so that nothing clips.");
                 }
-                if let Some(n) = self.clip.update(status.clipped) {
-                    ui.separator();
+                if let Some(n) = clipped {
+                    if !std::mem::replace(&mut first, false) {
+                        ui.separator();
+                    }
                     ui.colored_label(ui.visuals().error_fg_color, "CLIP").on_hover_text(format!(
                         "{n} samples above full scale in the last seconds (peak {:+.1} dBFS): they clip further down the chain. \
                          Lower the output gain, or turn the limiter on (Player page).",
@@ -440,21 +485,20 @@ impl PianoUi {
                     ));
                 }
                 if status.doubled_notes > 0 {
-                    ui.separator();
+                    if !std::mem::replace(&mut first, false) {
+                        ui.separator();
+                    }
                     ui.colored_label(ui.visuals().warn_fg_color, format!("{} doubled MIDI notes", status.doubled_notes)).on_hover_text(
                         "The same note arrived twice: a keyboard sending on two channels (a second zone), or connected twice. \
                          The piano ignores the doubles; to avoid them, listen to one MIDI channel or turn off the keyboard's second zone.",
                     );
                 }
                 if let Some(e) = &status.error {
-                    ui.separator();
-                    ui.colored_label(ui.visuals().error_fg_color, e);
+                    if !std::mem::replace(&mut first, false) {
+                        ui.separator();
+                    }
+                    ui.add(egui::Label::new(RichText::new(e).color(ui.visuals().error_fg_color)).truncate()).on_hover_text(e);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.hyperlink_to("Support on Ko-fi", KOFI)
-                        .on_hover_text("Unsampled Piano is free software: a coffee keeps it going");
-                    widgets::heart(ui);
-                });
             });
         });
 
@@ -1523,5 +1567,133 @@ mod slider_tests {
         }
         frame(&mut ui, &mut control, &ctx, vec![]);
         assert_eq!(value(&control), 0.0, "moved to {moved}, double-clicked");
+    }
+}
+
+#[cfg(test)]
+mod status_bar_tests {
+    use super::*;
+    use crate::mock::MockControl;
+    use egui::{Pos2, RawInput, Rect, Vec2};
+    use piano_params::Status;
+
+    /// The mock with every indicator of the status bar up.
+    /// Every indicator up; with an error too if `.1`.
+    struct Busy(MockControl, bool);
+
+    impl PianoControl for Busy {
+        fn model(&self) -> PianoModel {
+            self.0.model()
+        }
+        fn begin_edit(&mut self, path: &str) {
+            self.0.begin_edit(path)
+        }
+        fn set(&mut self, path: &str, value: piano_params::Value) {
+            self.0.set(path, value)
+        }
+        fn end_edit(&mut self, path: &str) {
+            self.0.end_edit(path)
+        }
+        fn load(&mut self, model: PianoModel) {
+            self.0.load(model)
+        }
+        fn status(&self) -> Status {
+            Status {
+                last_build: Some(std::time::Duration::from_millis(1234)),
+                voices: 188,
+                load: 0.99,
+                doubled_notes: 1234,
+                clipped: 12,
+                peak: 2.0,
+                limiting_db: 12.3,
+                compression_db: 15.4,
+                short_term_lufs: Some(-13.2),
+                integrated_lufs: Some(-14.1),
+                error: self.1.then(|| "compressor.ratio: inf is not a finite number, and a long error goes on and on to the window's edge and beyond it".into()),
+                ..Status::default()
+            }
+        }
+    }
+
+    /// The status bar's texts once `ui` has shown three frames at `size`.
+    fn bar_texts(ui: &mut PianoUi, control: &mut dyn PianoControl, size: Vec2) -> Vec<(String, Rect)> {
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for k in 0..3 {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(k as f64 / 60.0), ..Default::default() };
+            let mut out = ctx.run_ui(input, |root| ui.show(root, control));
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect())),
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
+    }
+
+    /// The indicators coming (or going) never move the rest of the window:
+    /// the status bar's first row stays where it was, so the 3D view above
+    /// it, and a key held there under the pointer, do not move (review of
+    /// #110, remark 42). At the narrowest editor and a wide one.
+    #[test]
+    fn the_indicators_never_move_the_view() {
+        for size in [Vec2::new(760.0, 480.0), Vec2::new(1360.0, 760.0)] {
+            let voices = |busy: bool| {
+                let texts = if busy {
+                    bar_texts(&mut PianoUi::new(None), &mut Busy(MockControl::new(PianoModel::default()), true), size)
+                } else {
+                    bar_texts(&mut PianoUi::new(None), &mut MockControl::new(PianoModel::default()), size)
+                };
+                let r = texts.iter().find(|(t, _)| t.ends_with(" voices")).map(|(_, r)| *r);
+                (r.expect("the voices count drawn"), texts.iter().any(|(t, _)| t.contains("Limiter -")))
+            };
+            let (quiet, shown) = voices(false);
+            assert!(!shown, "no indicator when quiet");
+            let (busy, shown) = voices(true);
+            assert!(shown, "the indicators drawn");
+            assert_eq!(quiet.min.y, busy.min.y, "{size:?}");
+        }
+    }
+
+    /// At the plugin editor's narrowest (760 points), every indicator up:
+    /// all the status bar's texts lie inside the window and none overlaps
+    /// another (review of #110, remark 21).
+    #[test]
+    fn the_status_bar_fits_the_narrowest_editor() {
+        let ctx = egui::Context::default();
+        let mut ui = PianoUi::new(None);
+        let mut control = Busy(MockControl::new(PianoModel::default()), true);
+        let size = Vec2::new(760.0, 480.0);
+        let mut texts = Vec::new();
+        for k in 0..3 {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(k as f64 / 60.0), ..Default::default() };
+            let mut out = ctx.run_ui(input, |root| ui.show(root, &mut control));
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect())),
+                    _ => None,
+                })
+                .collect();
+        }
+        let wanted = ["LUFS", "Compressor", "Limiter", "CLIP", "doubled MIDI notes", "Support on Ko-fi"];
+        let bar: Vec<_> = texts.iter().filter(|(t, _)| wanted.iter().any(|w| t.contains(w))).collect();
+        for w in wanted {
+            assert!(bar.iter().any(|(t, _)| t.contains(w)), "{w} not drawn: {bar:?}");
+        }
+        for (t, r) in &bar {
+            assert!(r.max.x <= size.x + 0.5 && r.min.x >= -0.5, "{t:?} at {r:?}");
+        }
+        for (i, (a, ra)) in bar.iter().enumerate() {
+            for (b, rb) in &bar[i + 1..] {
+                assert!(!ra.shrink(0.5).intersects(rb.shrink(0.5)), "{a:?} {ra:?} overlaps {b:?} {rb:?}");
+            }
+        }
     }
 }

@@ -143,6 +143,9 @@ impl PianoControl for MockControl {
             clipped: 0,
             peak: 0.0,
             limiting_db: 0.0,
+            compression_db: 0.0,
+            short_term_lufs: None,
+            integrated_lufs: None,
             error: self.error.clone(),
         }
     }

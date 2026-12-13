@@ -35,6 +35,13 @@ pub struct MidiMap {
     pub mappings: Vec<Mapping>,
 }
 
+impl Mapping {
+    /// Both ends finite: a controller never sends an infinite value.
+    pub fn finite(&self) -> bool {
+        self.min.is_finite() && self.max.is_finite()
+    }
+}
+
 impl MidiMap {
     pub fn for_path(&self, path: &str) -> Option<&Mapping> {
         self.mappings.iter().find(|m| m.path == path)
@@ -57,10 +64,10 @@ impl MidiMap {
         self.mappings.retain(|m| m.path != path);
     }
 
-    /// The audio thread's table: live parameters only.
+    /// The audio thread's table: live parameters only, finite ranges only.
     pub fn routes(&self, registry: &Registry) -> RouteTable {
         let mut t = RouteTable::default();
-        for m in &self.mappings {
+        for m in self.mappings.iter().filter(|m| m.finite()) {
             if let Some(Kind::Live(id)) = registry.get(&m.path).map(|p| p.kind) {
                 let log = registry.get(&m.path).is_some_and(|p| p.meta.log);
                 t.0[m.cc as usize & 0x7f] = Some(LiveRoute { id, min: m.min as f32, max: m.max as f32, log });
@@ -73,10 +80,11 @@ impl MidiMap {
         toml::to_string_pretty(self).expect("map serialises")
     }
 
-    /// Mappings to unknown parameters (renamed since) are dropped.
+    /// Mappings to unknown parameters (renamed since) or with a range that
+    /// is not finite are dropped.
     pub fn from_toml(text: &str, registry: &Registry) -> Result<Self, String> {
         let mut map: Self = toml::from_str(text).map_err(|e| e.to_string())?;
-        map.mappings.retain(|m| m.cc < 128 && registry.get(&m.path).is_some());
+        map.mappings.retain(|m| m.cc < 128 && registry.get(&m.path).is_some() && m.finite());
         Ok(map)
     }
 }
@@ -182,8 +190,12 @@ impl MidiLearn {
         self.dirty = true;
     }
 
-    /// Changes the values at CC 0 and 127.
+    /// Changes the values at CC 0 and 127; a range that is not finite is
+    /// refused, the mapping kept as it was.
     pub fn set_range(&mut self, path: &str, min: f64, max: f64) {
+        if !(min.is_finite() && max.is_finite()) {
+            return;
+        }
         if let Some(m) = self.map.mappings.iter_mut().find(|m| m.path == path) {
             (m.min, m.max) = (min, max);
             self.dirty = true;
@@ -229,6 +241,25 @@ impl MidiLearn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A controller range that is not finite is refused when edited,
+    /// dropped when read from a file and never routed: a controller never
+    /// sends an infinite value (review of #110, remark 41).
+    #[test]
+    fn a_range_that_is_not_finite_never_reaches_a_parameter() {
+        let reg = Registry::new();
+        let mut l = MidiLearn::new(MidiMap::default());
+        l.learn("compressor.ratio");
+        turn(&mut l, 20);
+        let before = l.map().for_path("compressor.ratio").cloned().expect("learnt");
+        l.set_range("compressor.ratio", 1.0, f64::INFINITY);
+        l.set_range("compressor.ratio", f64::NAN, 4.0);
+        assert_eq!(l.map().for_path("compressor.ratio"), Some(&before));
+        let text = "[[map]]\ncc = 20\npath = \"compressor.ratio\"\nmin = 1.0\nmax = inf\n";
+        assert!(MidiMap::from_toml(text, &reg).unwrap().mappings.is_empty());
+        let broken = MidiMap { mappings: vec![Mapping { cc: 20, path: "compressor.ratio".into(), min: 1.0, max: f64::INFINITY }] };
+        assert!(broken.routes(&reg).0.iter().all(|r| r.is_none()));
+    }
 
     /// Turns a controller from 0 to 40 (enough to be learnt).
     fn turn(l: &mut MidiLearn, cc: u8) {
