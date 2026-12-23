@@ -146,13 +146,22 @@ b2 = 1.0e-7
 # partial lines at 2.5-7 kHz 10 to 21 dB up after 0.6 s, onto the real grands' level, and
 # was heard at the keyboard as a buzz, a harpsichord's tone; alone it brings the buzz, and
 # taken out alone it removes it (docs/compare_search.md, "Third run").
-b2_top = 3.9e-7
+# 3.9e-7 until 2026-12-23: it also cut the hold of the fundamentals from C5 to G6. Now
+# the buzz is held off by the bridge's yield ([soundboard] bridge_yield), not by the
+# strings' own loss; preferred by ear on a recorded phrase. Do not lower one without
+# the other (docs/breadth_and_hold.md).
+# 3.0e-7 and not 2.0e-7: at 2.0e-7, played, C5 and C#5 buzzed (their partials 4 to 6,
+# 2 to 3.3 kHz, below the yield). The loss falls from F#5 up instead (b2_high_from).
+b2_top = 3.0e-7
 # The top octaves at the default's middle value again, from C7 (in over the octave
 # below): at 2.0e-7 the top strings died twice as fast as on the real grands of the
 # comparison tool (early decay F#7 −47 dB/s against −29, A7 −59 against −33); the
 # middle keeps b2_top, the buzz heard with less than 2.0e-7 (docs/body.md).
-b2_high = 1.0e-7
-b2_high_from = 96
+# 1.5e-7 from F#6 since 2026-12-23 (1.0e-7 from C7 before): the hold of C6-G6 without the
+# buzz lower down. With the bridge's yield C7-A7 held too long, and now come nearer the
+# real grands' decay (docs/breadth_and_hold.md).
+b2_high = 1.5e-7
+b2_high_from = 90
 b2_top_from = 60
 # Wound strings on the bass bridge only, A0–E2.
 wound_until = 41
@@ -176,6 +185,10 @@ len_a0 = 2.01
 tension = 750.0
 
 [unison]
+# The strings of a key differ a little in stiffness, 2 % rms: 1 % on the wire's diameter
+# is 2 % on B, a few millimetres of length 3 to 4 % at C5. An estimate, not a
+# measurement (docs/sustain.md, "The options").
+b_spread = 0.02
 # The strings of a key struck a little apart (0.2 mm at C4, 0.4 at C3): at one point
 # a partial whose node falls there was left 50 to 80 dB down at the bridge (F3, G3);
 # a real grand's deepest dips stay above −40 dB at every key, and their median over
@@ -251,9 +264,28 @@ case_field = true
 # strike's first sample: the texture of the attack closer to the Splendid Grand's,
 # kept at the keyboard (docs/attack_rise.md).
 case_field_builds = true
+# That field added to the direct sound in power at every key, instead of by the luck of
+# phases drawn mode by mode: the draw left G#5 5 dB short and E7 over its neighbours, as
+# heard at the keyboard (docs/case_phase.md). No mode's level changes.
+case_field_in_power = true
 # The low modes' extra loss at the measured boards' level, 4.7 % at 83 Hz
 # (docs/real_board.md); the rim, made two-way, takes almost nothing, so no edge loss.
 loss_low_corner = 80.0
+# The underside is heard from further away and less shielded (0.6 m and 0.6, the
+# default's, until 2026-12-23): on a board 1.46 m wide in a case open below, its sound
+# goes down and round the rim. At 0.6 m it cancelled the front at 90-210 Hz, where the
+# bass's breadth lies: with the changes to the treble, +1.7 dB there and +2.7 dB on the
+# fundamentals of C3-G#3, at the player's ears. Estimated
+# from the case's size, not measured (docs/breadth_and_hold.md).
+back_depth = 1.0
+back_gain = 0.9
+# A fitted law, not a built part: the bridge gives way more under the strings above
+# 3 kHz than the built board's modes do (measured too stiff there,
+# docs/case_radiation.md). It takes from the treble's upper partials what b2_top took
+# from the whole string (docs/sustain.md, docs/breadth_and_hold.md).
+bridge_yield = true
+yield_conductance = 2.0e-3
+yield_corner = 3000.0
 # The loss through the rim, seen by the strings whose bridge runs near the board's edge:
 # with the bass's own sideways motion it gives the bass's first partial its fast early
 # decay, the vertical motion's, before the slow horizontal one (docs/body.md).

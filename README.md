@@ -141,6 +141,8 @@ For playing and setting up the instrument, see the [website](https://unsampled.m
 - Phase 5 (mechanical noises, presets, real time, calibration): [docs/phase5.md](docs/phase5.md)
 - Cast-iron frame and rim: [docs/frame_rim.md](docs/frame_rim.md)
 - Note sustain (bridge, soundboard thickness, string losses): [docs/sustain.md](docs/sustain.md)
+- The bass's breadth and the treble's hold (underside, string loss moved to the bridge): [docs/breadth_and_hold.md](docs/breadth_and_hold.md)
+- The case field's phases and the level from key to key: [docs/case_phase.md](docs/case_phase.md)
 - Dynamics, pedal and sympathetic resonance: [docs/dynamics_pedal.md](docs/dynamics_pedal.md)
 - Comparison with Salamander, Iowa and a commercial modelled piano: [docs/comparison.md](docs/comparison.md)
 - Test bench: the model scored against real pianos (`cargo xtask bench`): [docs/bench.md](docs/bench.md)
