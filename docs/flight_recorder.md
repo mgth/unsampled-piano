@@ -1,14 +1,14 @@
 # Flight recorder
 
-Status as of 2026-10-27.
+Status as of 2026-12-24.
 
 A fault heard while playing, now and then, cannot always be brought back on demand. The standalone player can keep a flight recorder (`--blackbox`, or `blackbox = true` in `play.toml`; off by default):
 
 - every event the engines received since the player started, at its exact sample, as the engine slot applied them: notes, controllers, the live parameters edited in the interface or sent by a mapped controller;
 - every instrument rebuilt (an edit of a parameter that is not live), and the block it came in at;
 - the length of every block rendered (the output depends on them);
-- the instrument the player started with;
-- the last minute of its output, after the output stage (limiter).
+- the instrument the player started with, and how many output channels it had;
+- the last minute of its output, after the output stage (limiter): left and right, or the first two microphones with an output for each (`outputs_per_mic`).
 
 The slot gives each block's journal (`EngineSlot::journal`): the recorder only copies it.
 
@@ -33,3 +33,4 @@ The test `flight_recorder_keeps_what_was_played` (piano-play) plays in irregular
 ## Limits
 
 - Before 2026-10-27 the recordings missed the interface's edits and rebuilt instruments: a session where the sound was changed does not replay (one with the output gain raised and the microphones moved came out uncorrelated with what was heard).
+- Before 2026-12-24 they do not say how many outputs the player had. They replay in stereo: one made with an output per microphone does not match what was played.
