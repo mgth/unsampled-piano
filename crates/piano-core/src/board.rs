@@ -1170,14 +1170,119 @@ pub fn mic_transfer_folded(modes: &[BoardMode], zones: Option<&Zones>, r: usize,
         h += mic_transfer(modes, r, q * z.mics + mic, omega, sample_rate) * delay(q * z.step);
     }
     if z.case {
-        let g = CASE_GAIN as f64;
-        let ap = case_delays(z, mic).iter().fold(C64::ONE, |a, &d| {
-            let e = delay(d);
-            a * (e - C64::new(g, 0.0)) / (C64::ONE - e.scale(g))
-        });
-        h += mic_transfer(modes, r, z.count * z.mics + mic, omega, sample_rate) * ap;
+        h += mic_transfer(modes, r, z.count * z.mics + mic, omega, sample_rate) * case_fill(z, mic, omega, sample_rate);
     }
     h
+}
+
+/// Partials per key, and the frequencies (Hz) they are taken between, where
+/// the case's field is set in power ([`case_in_power`]). Lower, the keys
+/// share the board's first mode or two and the box has no diffuse field;
+/// the board's own modes, driven at the key itself, end at 6 kHz.
+pub const IN_POWER_PARTIALS: usize = 8;
+pub const IN_POWER_RANGE: (f64, f64) = (100.0, 6000.0);
+/// Passes over the partials: the error no longer falls after some ten.
+const IN_POWER_PASSES: usize = 12;
+
+/// Moves the phases of the case's field in `zr` (the zoned radiation,
+/// [`Soundboard::radiation_zoned`](crate::soundboard::Soundboard::radiation_zoned)
+/// with the case apart), its levels untouched, so that at every partial of
+/// every key ([`Soundboard::partials`](crate::soundboard::Soundboard)) each
+/// ear gets |direct|² + Σ_n|case field of mode n|²: the sum in power a
+/// diffuse field gives on average over its phases, which are not known.
+///
+/// Per partial and ear, one equation |D + Σ_z a_z·x_z| = √P on the case's
+/// weights x_z of fixed modulus (z: mode and microphone; a_z: the mode's
+/// velocity at the partial, the box's all-passes and the microphone's gain
+/// in that ear). Taken in turn (Kaczmarz's method): the least move that
+/// satisfies it, then each weight back to its modulus.
+pub fn case_in_power(sb: &crate::soundboard::Soundboard, zones: &Zones, zr: &mut [Vec<crate::complex::C64>], sample_rate: f64) {
+    use crate::complex::C64;
+    let (mics, per) = (heard_mics(sb), zones.count + 1);
+    let mics = mics.as_slice();
+    let n_mics = zones.mics.min(mics.len());
+    let gains: Vec<[f64; 2]> = (0..n_mics).map(|q| stereo_mix(mics, |m| if m == q { C64::ONE } else { C64::ZERO }).map(|x| x.re)).collect();
+    let slot = |q: usize| q * per + zones.count;
+    let modulus: Vec<f64> = zr.iter().flat_map(|r| (0..n_mics).map(move |q| r[slot(q)].norm())).collect();
+    struct Row {
+        /// 1/√P, already on `direct` and `at`.
+        direct: C64,
+        /// Σ|a_z|²·|x_z|², the case's share of the power.
+        share: f64,
+        at: Vec<(u32, C64)>,
+    }
+    let direct = &*zr;
+    let rows: Vec<Row> = crate::par::map(sb.partials.len(), |i| {
+        let (note, w) = sb.partials[i];
+        let shapes = sb.bridge_shapes(note);
+        let velocity: Vec<C64> = sb
+            .modes
+            .iter()
+            .zip(&shapes)
+            .map(|(md, phi)| C64::new(0.0, w * phi * w / md.omega) / C64::new(md.omega * md.omega - w * w, sb.mode_eta(md) * md.omega * w))
+            .collect();
+        // The modes that count: the others move no partial by 0.1 dB.
+        let floor = 1e-5 * velocity.iter().map(|v| v.norm_sqr()).fold(0.0, f64::max);
+        let delays: Vec<C64> = (0..zones.count).map(|z| C64::polar(1.0, -w * (z * zones.step) as f64 / sample_rate)).collect();
+        let fill: Vec<C64> = (0..n_mics).map(|q| case_fill(zones, q, w, sample_rate)).collect();
+        [0, 1].map(|ear| {
+            let mut d = C64::ZERO;
+            let mut at = Vec::new();
+            for (n, v) in velocity.iter().enumerate() {
+                for (q, g) in gains.iter().enumerate().filter(|(_, g)| g[ear] != 0.0) {
+                    let v = v.scale(g[ear]);
+                    d += delays.iter().enumerate().fold(C64::ZERO, |s, (z, e)| s + direct[n][q * per + z] * *e) * v;
+                    let z = n * n_mics + q;
+                    if velocity[n].norm_sqr() > floor && modulus[z] > 0.0 {
+                        at.push((z as u32, v * fill[q]));
+                    }
+                }
+            }
+            let share: f64 = at.iter().map(|(z, a)| a.norm_sqr() * modulus[*z as usize].powi(2)).sum();
+            let power = d.norm_sqr() + share;
+            // (An ear with no field, or none to set.)
+            if share <= 1e-9 * power || power <= 0.0 {
+                return Row { direct: C64::ZERO, share: 0.0, at: Vec::new() };
+            }
+            let s = 1.0 / power.sqrt();
+            at.iter_mut().for_each(|(_, a)| *a = a.scale(s));
+            Row { direct: d.scale(s), share: share / power, at }
+        })
+    })
+    .into_iter()
+    .flatten()
+    .filter(|r| r.share > 0.0)
+    .collect();
+    let mut x: Vec<C64> = zr.iter().flat_map(|r| (0..n_mics).map(move |q| r[slot(q)])).collect();
+    for _ in 0..IN_POWER_PASSES {
+        for row in &rows {
+            let y = row.at.iter().fold(row.direct, |s, (z, a)| s + *a * x[*z as usize]);
+            let e = y.scale((1.0 / y.norm().max(1e-9) - 1.0) / row.share);
+            for (z, a) in &row.at {
+                let (z, m) = (*z as usize, modulus[*z as usize]);
+                let moved = x[z] + (C64::new(a.re, -a.im) * e).scale(m * m);
+                let len = moved.norm();
+                if len > 0.0 {
+                    x[z] = moved.scale(m / len);
+                }
+            }
+        }
+    }
+    for (r, x) in zr.iter_mut().zip(x.chunks(n_mics.max(1))) {
+        for (q, x) in x.iter().enumerate() {
+            r[slot(q)] = *x;
+        }
+    }
+}
+
+/// The box's fill at microphone `m`: its all-passes' response at ω.
+fn case_fill(zones: &Zones, m: usize, omega: f64, sample_rate: f64) -> crate::complex::C64 {
+    use crate::complex::C64;
+    let g = CASE_GAIN as f64;
+    case_delays(zones, m).iter().fold(C64::ONE, |a, &d| {
+        let e = C64::polar(1.0, -omega * d as f64 / sample_rate);
+        a * (e - C64::new(g, 0.0)) / (C64::ONE - e.scale(g))
+    })
 }
 
 /// Board modes for a soundboard: inputs through the bridge at the region
@@ -1316,7 +1421,13 @@ fn board_modes_with(sb: &crate::soundboard::Soundboard, shapes: &[Vec<f64>], pro
     // With delay zones, each zone's weights into its own slot; the plain
     // weights (the probes') are their sum once delayed.
     let zones = if zoned { zones_for(sb, sample_rate) } else { None };
-    let zoned = zones.map(|(z, from, w)| (z, w, sb.radiation_zoned(from, w, z.count, z.case)));
+    let zoned = zones.map(|(z, from, w)| {
+        let mut zr = sb.radiation_zoned(from, w, z.count, z.case);
+        if z.case && sb.params.case_field_in_power {
+            case_in_power(sb, &z, &mut zr, sample_rate);
+        }
+        (z, w, zr)
+    });
     let rad = match &zoned {
         Some((z, w, zr)) => zr
             .iter()
@@ -1677,6 +1788,69 @@ mod tests {
                 Some(r) => assert!(r.iter().zip(&out).all(|(a, b)| a.to_bits() == b.to_bits()), "{isa:?}"),
             }
         }
+    }
+
+    /// `case_field_in_power`: at every partial of the keys each ear gets the
+    /// two fields' power, where the drawn phases leave some keys many dB
+    /// short; no mode's level moves, and nothing without the switch.
+    #[test]
+    fn the_case_field_adds_in_power() {
+        use crate::complex::C64;
+        let sr = 48_000.0;
+        let model = |on: bool| {
+            let mut m = crate::params::PianoModel::default();
+            let p = m.soundboard.as_mut().unwrap();
+            p.structure.enabled = true;
+            p.structure.below = 1500.0;
+            p.structure.air = true;
+            p.case_field = true;
+            p.case_field_builds = true;
+            p.case_field_in_power = on;
+            m
+        };
+        let (off, on) = (model(false).board().unwrap(), model(true).board().unwrap());
+        assert!(off.partials.is_empty() && on.partials.len() > 88);
+        let (z, ..) = zones_for(&on, sr).unwrap();
+        let mics = heard_mics(&on);
+        let (a, b) = (board_modes(&off, sr), board_modes(&on, sr));
+        for (a, b) in a.iter().zip(&b) {
+            for (k, (x, y)) in a.outputs[..z.slots()].iter().zip(&b.outputs).enumerate() {
+                if k < z.count * z.mics {
+                    assert_eq!(x, y, "the direct field moved");
+                } else {
+                    assert!((x.0.hypot(x.1) - y.0.hypot(y.1)).abs() <= 1e-9 * x.0.hypot(x.1), "a mode's level moved");
+                }
+            }
+        }
+        // What each ear hears of the fundamentals, re the power of both fields.
+        let error = |modes: &[BoardMode]| {
+            let mut modes = modes.to_vec();
+            to_acceleration_weights(&mut modes, sr);
+            let mut e = Vec::new();
+            for &(note, w) in on.partials.iter().rev().take_while(|p| p.0 >= 48).filter(|p| p.1 < std::f64::consts::TAU * 1200.0) {
+                for (m, phi) in modes.iter_mut().zip(&on.bridge_shapes(note)) {
+                    m.inputs = [phi / sr; REGIONS];
+                }
+                let mut direct = modes.clone();
+                direct.iter_mut().for_each(|m| m.outputs[z.count * z.mics..z.slots()].fill((0.0, 0.0)));
+                let heard = stereo_transfer(&modes, Some(&z), mics.as_slice(), 0, w, sr);
+                let direct = stereo_transfer(&direct, Some(&z), mics.as_slice(), 0, w, sr);
+                let mut field = [0.0; 2];
+                for m in &modes {
+                    for q in 0..z.mics {
+                        let x = mic_transfer(std::slice::from_ref(m), 0, z.count * z.mics + q, w, sr);
+                        let h = stereo_mix(mics.as_slice(), |k| if k == q { x } else { C64::ZERO });
+                        field[0] += h[0].norm_sqr();
+                        field[1] += h[1].norm_sqr();
+                    }
+                }
+                e.extend((0..2).map(|ear| 10.0 * (heard[ear].norm_sqr() / (direct[ear].norm_sqr() + field[ear])).log10()));
+            }
+            e
+        };
+        let rms = |e: &[f64]| (e.iter().map(|x| x * x).sum::<f64>() / e.len() as f64).sqrt();
+        let (e0, e1) = (error(&a), error(&b));
+        assert!(rms(&e1) < 1.5 && rms(&e1) < 0.4 * rms(&e0), "{} -> {} dB", rms(&e0), rms(&e1));
     }
 
     /// Delayed by their own travel time, the zones (and the case's slot)
