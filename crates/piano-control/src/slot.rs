@@ -285,6 +285,15 @@ impl EngineSlot {
         self.current.channels()
     }
 
+    /// How many of a host's `available` output channels to render the next
+    /// block into ([`Self::process_channels`]): all of them where the set-up
+    /// asks for one per microphone and they fit (more than a stereo pair,
+    /// which is how the engine tells a stereo host), else 2, the stereo mix.
+    pub fn outputs(&self, available: usize) -> usize {
+        let separate = self.current.per_mic() && available > 2 && self.channels() <= available;
+        if separate { available.min(MAX_CHANNELS) } else { 2 }
+    }
+
     /// [`Self::process_stereo`] into `out` (1 to [`MAX_CHANNELS`] channels
     /// of the same length, overwritten): one per microphone when the
     /// set-up asks for it and there are more than two, else the stereo mix

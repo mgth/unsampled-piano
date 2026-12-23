@@ -225,11 +225,7 @@ impl Player {
                 self.piece.push(TimedEvent { frame: frame as u32, event: e.event });
                 i += 1;
             }
-            // One channel per microphone when asked and the output has more
-            // than a stereo pair for them (the engine tells a stereo host by
-            // its two channels, whatever the number of microphones).
-            let separate = self.engine.current().per_mic() && self.channels > 2 && self.engine.channels() <= self.channels;
-            let n_ch = if separate { self.channels } else { 2 };
+            let n_ch = self.engine.outputs(self.channels);
             {
                 let mut it = self.buf.iter_mut();
                 let mut o: [&mut [f32]; MAX_CHANNELS] = std::array::from_fn(|_| it.next().map_or(&mut [][..], |v| &mut v[..n]));

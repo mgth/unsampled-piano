@@ -222,6 +222,55 @@ fn a_live_edit_during_a_rebuild_replays_exactly() {
     }
 }
 
+/// One output per microphone, asked for while playing: the recorder keeps
+/// the first two outputs, and the replay gives them back sample for sample,
+/// with room for the four microphones (all panned left: a stereo mix would
+/// leave the right silent) and without.
+#[test]
+fn separate_outputs_replay_exactly() {
+    use piano_params::Value;
+    for (channels, separate) in [(8, true), (2, false)] {
+        let mut model = PianoModel { output_gain_db: 24.0, ..PianoModel::default() };
+        let sb = model.soundboard.as_mut().unwrap();
+        assert_eq!((sb.mics.len(), sb.outputs_per_mic), (4, false));
+        sb.mics.as_mut_slice().iter_mut().for_each(|m| m.pan = -1.0);
+        let cfg = EngineConfig { max_block: BS, channels, model, ..Default::default() };
+        let (mut control, mut slot) = piano_control::new(model, cfg);
+        let mut rec = piano_control::replay::Recording { cfg, runs: vec![], events: vec![], swaps: vec![] };
+        let (mut left, mut right, mut start) = (Vec::new(), Vec::new(), 0u64);
+        // As the player: `outputs`, then the block, its journal and its
+        // first two channels to the recorder.
+        let mut play = |slot: &mut piano_control::EngineSlot, events: &[TimedEvent]| {
+            let mut buf = vec![[0.0f32; BS]; slot.outputs(channels)];
+            slot.process_channels(events, &mut buf.iter_mut().map(|b| &mut b[..]).collect::<Vec<_>>());
+            let (swap, applied) = slot.journal();
+            rec.swaps.extend(swap.map(|m| (start, *m)));
+            rec.events.extend(applied.iter().map(|e| (start + e.frame as u64, e.event)));
+            left.extend_from_slice(&buf[0]);
+            right.extend_from_slice(&buf[1]);
+            start += BS as u64;
+            swap.is_some()
+        };
+        let chord = [48, 60, 64, 67, 72, 76].map(|note| TimedEvent { frame: 0, event: Event::NoteOn { note, velocity: 120 } });
+        for b in 0..20 {
+            play(&mut slot, if b == 0 { &chord } else { &[] });
+        }
+        control.set("soundboard.outputs_per_mic", Value::Bool(true));
+        let t = std::time::Instant::now();
+        while !play(&mut slot, &[]) {
+            assert!(t.elapsed() < std::time::Duration::from_secs(20), "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        for b in 0..40 {
+            play(&mut slot, if b == 0 { &chord } else { &[] });
+        }
+        rec.runs = vec![(BS, left.len() / BS)];
+        assert!(peak(&left) > 0.05 && (peak(&right) > 0.05) == separate, "{channels} channels");
+        let [l, r] = piano_control::replay::replay(&rec);
+        assert!(l == left && r == right, "{channels} channels");
+    }
+}
+
 /// A value that is not finite typed into a live setting (the compressor's
 /// ratio, the look-ahead) is refused: the model (what is saved) keeps the
 /// previous one, and the error says why (review of #110, remark 41).
