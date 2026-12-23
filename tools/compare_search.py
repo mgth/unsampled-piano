@@ -6,7 +6,7 @@ over all its measures, against the real pianos that do not buzz
 A step is kept if it removes measures from the red without raising the mean gap,
 or lowers the mean gap without adding any to the red. Passes repeat until one
 keeps nothing; the steps are then halved once, and the search goes on."""
-import argparse, hashlib, json, os, re, subprocess, sys, time, tomllib, traceback
+import argparse, hashlib, json, math, os, re, subprocess, sys, time, tomllib, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "target", "release", "unsampled-piano-compare")
@@ -72,6 +72,8 @@ WITHOUT_YIELD = {("losses", "b2_top"): 3.9e-7, ("losses", "b2_high"): 1e-8}
 # engine's values for what a preset leaves out (SoundboardParams::GRAND_2M).
 HEARD_YIELD = (2.0e-3, 3000.0)
 DEFAULT_YIELD = (1.0e-3, 3000.0)
+# The sustain control's factor on the strings' losses at its end (macros.rs).
+SUSTAIN_LOSS = 3.0
 
 
 def log(msg):
@@ -125,8 +127,14 @@ def yields(text):
 
 
 def bounds(text, p):
-    """The range a value is searched in, for this preset."""
+    """The range a value is searched in, for this preset. The losses' floors are what
+    the engine plays: the musician's sustain control multiplies the strings' losses by
+    3^-sustain (PianoModel::with_macros), so the preset's own value has its floor
+    divided by it, rounded up to what `fmt` writes."""
     lo = p[7] if yields(text) else WITHOUT_YIELD.get((p[1], p[2]), p[7])
+    if (p[1], p[2]) in WITHOUT_YIELD:
+        sustain = min(max(float(raw(text, "macros", "sustain") or 0.0), -1.0), 1.0)
+        lo = math.ceil(round(lo * SUSTAIN_LOSS ** sustain * 1e10, 6)) / 1e10
     return lo, p[8]
 
 

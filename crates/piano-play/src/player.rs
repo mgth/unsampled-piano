@@ -444,7 +444,7 @@ mod tests {
             (0.5, Event::NoteOn { note: 48, velocity: 60 }),
         ]);
         let bb = Arc::new(crate::blackbox::BlackBox::new());
-        bb.start(rate, 2, Quality::Light.name(), model);
+        bb.start(rate, 2, cfg.channels, Quality::Light.name(), model);
         let mut player = Player::new(engine, rate, 1, Some(song), None, Arc::default()).with_blackbox(bb.clone());
         let total = at(0.8) as usize;
         let mut out = vec![0.0; total];

@@ -43,6 +43,24 @@ class Floors(unittest.TestCase):
             kept = cs.within(preset(HEARD, b2_top="3.0e-7", b2_high="1.5e-7"))
             self.assertEqual((cs.get(kept, B2_TOP), cs.get(kept, B2_HIGH)), (3.0e-7, 1.5e-7))
 
+    def test_the_floors_hold_after_the_sustain_control(self):
+        for sustain in (0.2, 1.0, 4.0, -0.5):
+            played = 3.0 ** -min(max(sustain, -1.0), 1.0)
+            macro = f"[macros]\nsustain = {sustain}\n"
+            for lines, top, high in ((HEARD, 3.0e-7, 1.5e-7), ("", 3.9e-7, 1e-8)):
+                with self.subTest(sustain=sustain, lines=lines):
+                    text = preset(lines, b2_top="1.2e-6") + macro
+                    for p, floor in ((B2_TOP, top), (B2_HIGH, high)):
+                        lo = played * cs.bounds(text, p)[0]
+                        self.assertGreaterEqual(lo, floor * (1 - 1e-9))
+                        self.assertLess(lo, floor + 2e-10)
+                    # A fresh start, then a resumed one (whose first score is the
+                    # checkpoint's own), each followed by its trials.
+                    low = preset(lines, b2_top="1.0e-7") + macro
+                    seen = self.search(low) + self.search(text, resumed=low)[1:]
+                    self.assertGreater(len(seen), 2)
+                    self.assertGreaterEqual(played * min(seen), top * (1 - 1e-9))
+
     def test_the_file_may_be_written_by_hand(self):
         off = HEARD.replace("true", "false")
         by_hand = {

@@ -257,6 +257,7 @@ impl Audio {
             threads: self.settings.threads.max(1),
             worker_init: Some(promote_worker),
             quality: self.settings.quality,
+            channels: backend_channels(&backend, &self.settings),
             ..Default::default()
         };
         let (mut control, engine) = piano_control::new(model, cfg);
@@ -274,7 +275,7 @@ impl Audio {
         };
         let mut player = Player::new(engine, sr, factor, Some(song), Some(rx), self.stats.clone());
         if self.settings.blackbox {
-            self.blackbox.start(self.engine_rate, cfg.threads, cfg.quality.name(), model);
+            self.blackbox.start(self.engine_rate, cfg.threads, cfg.channels, cfg.quality.name(), model);
             player = player.with_blackbox(self.blackbox.clone());
         }
         let mut midi_conn = None;
@@ -473,6 +474,19 @@ fn backend_rate(b: &Backend) -> f64 {
     }
 }
 
+/// Output channels the player gets (`Player::with_channels`): the node's
+/// ports, or the device's from the one the settings start at.
+fn backend_channels(b: &Backend, s: &Settings) -> usize {
+    match b {
+        Backend::Node(_) => piano_control::slot::MAX_CHANNELS,
+        Backend::Cpal { config, .. } => player_channels(config.channels() as usize, s.output_channel.max(1) as usize - 1),
+    }
+}
+
+fn player_channels(device: usize, first: usize) -> usize {
+    device.saturating_sub(first).clamp(2, piano_control::slot::MAX_CHANNELS)
+}
+
 /// Opens the backend the settings ask for. On Linux the graph node is the
 /// default, cpal/PipeWire its fallback.
 fn open(s: &Settings, name: &str) -> Result<Backend, String> {
@@ -574,7 +588,7 @@ fn cpal_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     first: usize,
 ) -> Result<cpal::Stream, cpal::Error> {
     let channels = config.channels as usize;
-    let mut player = player.with_channels(channels - first);
+    let mut player = player.with_channels(player_channels(channels, first));
     device.build_output_stream(
         config,
         move |data: &mut [T], _| {
@@ -754,6 +768,12 @@ mod tests {
             full_rate: false,
             blackbox: false,
         }
+    }
+
+    /// The engine is built for the channels the player gets.
+    #[test]
+    fn the_player_gets_the_channels_left_after_the_first() {
+        assert_eq!([(2, 0), (8, 0), (8, 2), (8, 6), (8, 7), (1, 0), (32, 0)].map(|(n, first)| player_channels(n, first)), [2, 8, 6, 2, 2, 2, 8]);
     }
 
     #[test]

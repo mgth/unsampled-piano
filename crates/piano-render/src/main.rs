@@ -89,6 +89,8 @@ fn replay(dir: &std::path::Path, output: &std::path::Path, threads_cli: usize) -
     let text = std::fs::read_to_string(dir.join("events.txt"))?;
     let model = piano_host::load_preset(&dir.join("preset.toml"))?;
     let (mut sr, mut threads, mut quality, mut audio_from) = (48_000.0, 1usize, piano_core::Quality::default(), 0u64);
+    // (Recordings made before the line existed: every set-up as it asks.)
+    let mut channels = EngineConfig::default().channels;
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut events: Vec<(u64, Event)> = Vec::new();
     let mut swaps: Vec<(u64, piano_core::params::PianoModel)> = Vec::new();
@@ -97,6 +99,7 @@ fn replay(dir: &std::path::Path, output: &std::path::Path, threads_cli: usize) -
         match w.as_slice() {
             ["sample_rate", v] => sr = v.parse()?,
             ["threads", v] => threads = v.parse()?,
+            ["channels", v] => channels = v.parse()?,
             ["quality", v] => quality = piano_core::Quality::from_name(v).unwrap_or_default(),
             ["audio_from", v] => audio_from = v.parse()?,
             ["complete", "false"] => eprintln!("warning: the recording overflowed; the replay stops matching where it did"),
@@ -123,7 +126,7 @@ fn replay(dir: &std::path::Path, output: &std::path::Path, threads_cli: usize) -
         }
     }
     let threads = if threads_cli > 1 { threads_cli } else { threads };
-    let cfg = EngineConfig { sample_rate: sr, model, quality, threads, ..Default::default() };
+    let cfg = EngineConfig { sample_rate: sr, model, quality, threads, channels, ..Default::default() };
     let t0 = std::time::Instant::now();
     let rebuilt = swaps.len();
     let rec = piano_control::replay::Recording { cfg, runs, events, swaps };

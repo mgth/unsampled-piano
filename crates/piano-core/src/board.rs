@@ -1231,7 +1231,9 @@ const IN_POWER_PASSES: (usize, usize) = (12, 5);
 /// output gets |direct|² + Σ_n|case field of mode n|²: the sum in power a
 /// diffuse field gives on average over its phases, which are not known. The
 /// outputs are the two ears of the stereo mix or, with `outputs_per_mic`,
-/// each microphone alone, whatever its pan.
+/// each microphone alone, whatever its pan. The direct sound is the board's
+/// as heard: with `forced_radiation`, its correction added
+/// ([`crate::forced::corrections`]).
 ///
 /// Per partial and output, one equation |D + Σ_z a_z·x_z| = √P on the
 /// case's weights x_z of fixed modulus (z: mode and microphone; a_z: the
@@ -1269,6 +1271,8 @@ pub fn case_in_power(sb: &crate::soundboard::Soundboard, zones: &Zones, zr: &mut
         at: Vec<(u32, C64)>,
     }
     let direct = &*zr;
+    // [partial][microphone]: what the forced radiation adds to the bank.
+    let forced: Vec<Vec<C64>> = if sb.params.forced_radiation { forced_at_partials(sb, sample_rate) } else { Vec::new() };
     let mut rows: Vec<Row> = crate::par::map(sb.partials.len(), |i| {
         let (note, w) = sb.partials[i];
         let lowest = !sb.partials.iter().any(|p| p.0 == note && p.1 < w);
@@ -1291,7 +1295,7 @@ pub fn case_in_power(sb: &crate::soundboard::Soundboard, zones: &Zones, zr: &mut
         let delays: Vec<C64> = (0..zones.count).map(|z| C64::polar(1.0, -w * (z * zones.step) as f64 / sample_rate)).collect();
         let fill: Vec<C64> = (0..n_mics).map(|q| case_fill(zones, q, w, sample_rate)).collect();
         let row = |gains: &Vec<f64>| {
-            let mut d = C64::ZERO;
+            let mut d = forced.get(i).map_or(C64::ZERO, |f| f.iter().zip(gains).fold(C64::ZERO, |s, (f, g)| s + f.scale(*g)));
             let mut at = Vec::new();
             for (n, v) in velocity.iter().enumerate() {
                 for (q, g) in gains.iter().enumerate().filter(|(_, g)| **g != 0.0) {
@@ -1341,6 +1345,22 @@ pub fn case_in_power(sb: &crate::soundboard::Soundboard, zones: &Zones, zr: &mut
             r[slot(q)] = *x;
         }
     }
+}
+
+/// [`crate::forced::corrections`] at each of the board's `partials`, per
+/// microphone; empty when the board takes none.
+fn forced_at_partials(sb: &crate::soundboard::Soundboard, sample_rate: f64) -> Vec<Vec<crate::complex::C64>> {
+    let mut freqs = vec![Vec::new(); 88];
+    let at: Vec<(usize, usize)> = sb
+        .partials
+        .iter()
+        .map(|&(note, w)| {
+            let key = note as usize - 21;
+            freqs[key].push(w / std::f64::consts::TAU);
+            (key, freqs[key].len() - 1)
+        })
+        .collect();
+    crate::forced::corrections(sb, &freqs, sample_rate).map_or_else(Vec::new, |c| at.iter().map(|&(key, k)| c[key][k].clone()).collect())
 }
 
 /// The box's fill at microphone `m`: its all-passes' response at ω.
@@ -1859,7 +1879,7 @@ mod tests {
     }
 
     /// The default model with a small built board and the case's field.
-    fn case_model(on: bool, exact_below: f64, per_mic: bool) -> crate::params::PianoModel {
+    fn case_model(on: bool, exact_below: f64, per_mic: bool, forced: bool) -> crate::params::PianoModel {
         let mut m = crate::params::PianoModel::default();
         let p = m.soundboard.as_mut().unwrap();
         p.structure.enabled = true;
@@ -1870,6 +1890,7 @@ mod tests {
         p.case_field = true;
         p.case_field_builds = true;
         p.case_field_in_power = on;
+        p.forced_radiation = forced;
         // The microphones in metres, as the instrument builds its board.
         *p = p.resolved();
         m
@@ -1887,8 +1908,18 @@ mod tests {
         let sr = 48_000.0;
         // The bound (dB rms) of each: a microphone alone has only its own
         // phases to turn, where an ear mixes several microphones'.
-        for (exact_below, per_mic, bound) in [(0.0, false, 1.5), (300.0, false, 1.5), (6000.0, false, 1.5), (0.0, true, 2.0), (6000.0, true, 2.5)] {
-            let board = |on| case_model(on, exact_below, per_mic).board().unwrap();
+        // The last two: the forced radiation's correction added to the bank,
+        // at the coupled modes' own frequencies as the voices play it.
+        for (exact_below, per_mic, forced, bound) in [
+            (0.0, false, false, 1.5),
+            (300.0, false, false, 1.5),
+            (6000.0, false, false, 1.5),
+            (0.0, true, false, 2.0),
+            (6000.0, true, false, 2.5),
+            (6000.0, false, true, 1.5),
+            (6000.0, true, true, 2.5),
+        ] {
+            let board = |on| case_model(on, exact_below, per_mic, forced).board().unwrap();
             let (off, on) = (board(false), board(true));
             assert!(off.partials.is_empty() && on.partials.len() > 88);
             let (z, ..) = zones_for(&on, sr).unwrap();
@@ -1907,6 +1938,11 @@ mod tests {
             // keys, the regions' (their low band shared) for the others.
             let low = LowDrive::new(&on, &b, exact_below, sr);
             let keyed = low.as_ref().map_or(0, |l| l.n);
+            let correction = forced.then(|| {
+                let table = crate::note_model::PianoTable::with_resolution(&case_model(true, exact_below, per_mic, true), Some(&on), Some(&b), low.as_ref(), None, sr, Default::default());
+                let freqs: Vec<f64> = table.notes().iter().map(|n| crate::forced::cluster_freqs(n)[0]).collect();
+                (crate::forced::Forced::new(&on, sr).unwrap(), freqs)
+            });
             let heard = |modes: &[BoardMode], from: usize, note: u8, slot: usize, w: f64| {
                 let n = keyed.saturating_sub(from).min(modes.len());
                 let key = low.as_ref().map(|l| l.key(note));
@@ -1928,8 +1964,16 @@ mod tests {
                 to_acceleration_weights(&mut modes, sr);
                 let mut e = Vec::new();
                 for &(note, w) in on.partials.iter().rev().take_while(|p| p.0 >= 48).filter(|p| p.1 < std::f64::consts::TAU * 3000.0) {
+                    let (w, delta) = match &correction {
+                        Some((forced, freqs)) => {
+                            let f = freqs[note as usize - 21];
+                            assert!((f * std::f64::consts::TAU / w).log2().abs() < 0.02, "key {note}: {f} Hz for {w} rad/s");
+                            (f * std::f64::consts::TAU, forced.delta(note, &on.bridge_shapes(note), f))
+                        }
+                        None => (w, vec![C64::ZERO; z.mics]),
+                    };
                     let delay = |q: usize| C64::polar(1.0, -w * (q * z.step) as f64 / sr);
-                    let direct: Vec<C64> = (0..z.mics).map(|m| (0..z.count).fold(C64::ZERO, |s, q| s + heard(&modes, 0, note, q * z.mics + m, w) * delay(q))).collect();
+                    let direct: Vec<C64> = (0..z.mics).map(|m| (0..z.count).fold(delta[m], |s, q| s + heard(&modes, 0, note, q * z.mics + m, w) * delay(q))).collect();
                     let case: Vec<C64> = (0..z.mics).map(|m| heard(&modes, 0, note, z.count * z.mics + m, w) * case_fill(&z, m, w, sr)).collect();
                     let mut power: Vec<f64> = outputs(&|m| direct[m]).iter().map(|x| x.norm_sqr()).collect();
                     for (i, mode) in modes.iter().enumerate() {
@@ -1945,7 +1989,7 @@ mod tests {
                 (e.iter().map(|x| x * x).sum::<f64>() / e.len() as f64).sqrt()
             };
             let (e0, e1) = (error(&a), error(&b));
-            assert!(e1 < bound && e1 < 0.5 * e0, "exact_below {exact_below} per_mic {per_mic}: {e0} -> {e1} dB");
+            assert!(e1 < bound && e1 < 0.5 * e0, "exact_below {exact_below} per_mic {per_mic} forced {forced}: {e0} -> {e1} dB");
         }
     }
 
@@ -1955,7 +1999,7 @@ mod tests {
     #[test]
     fn the_pan_leaves_separate_outputs_alone() {
         let modes = |per_mic: bool, pan: f64| {
-            let mut m = case_model(true, 0.0, per_mic);
+            let mut m = case_model(true, 0.0, per_mic, false);
             m.soundboard.as_mut().unwrap().mics.as_mut_slice()[0].pan = pan;
             board_modes(&m.board().unwrap(), 48_000.0).iter().map(|m| m.outputs).collect::<Vec<_>>()
         };

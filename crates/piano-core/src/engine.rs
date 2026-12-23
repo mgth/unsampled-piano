@@ -110,6 +110,24 @@ pub struct EngineConfig {
     /// CPU quality: parts of the model left out on smaller machines, applied
     /// to every instrument built ([`Quality::apply`]).
     pub quality: Quality,
+    /// Output channels the host has. A set-up asking for one output per
+    /// microphone (`outputs_per_mic`) gets them where there are more than
+    /// two and as many as its microphones; elsewhere the stereo mix, and the
+    /// instrument is built for it ([`EngineConfig::instrument`]).
+    pub channels: usize,
+}
+
+impl EngineConfig {
+    /// The instrument for `model` at this quality, heard on these channels:
+    /// not for the audio thread.
+    pub fn instrument(&self, model: &PianoModel) -> Instrument {
+        let mut m = *model;
+        if let Some(s) = m.soundboard.as_mut() {
+            let mics = if s.mics.is_empty() { 2 } else { s.mics.len() };
+            s.outputs_per_mic &= self.channels > 2 && mics <= self.channels;
+        }
+        self.quality.instrument(&m, self.sample_rate)
+    }
 }
 
 impl Default for EngineConfig {
@@ -122,6 +140,7 @@ impl Default for EngineConfig {
             threads: 1,
             worker_init: None,
             quality: Quality::Full,
+            channels: crate::mics::MAX_MICS,
         }
     }
 }
@@ -430,11 +449,11 @@ const PARALLEL_MIN_VOICES: usize = 4;
 impl Engine {
     /// Builds the instrument (≈ 0.5 s): not for the audio thread.
     pub fn new(cfg: EngineConfig) -> Self {
-        Self::with_instrument(cfg, Arc::new(cfg.quality.instrument(&cfg.model, cfg.sample_rate)))
+        Self::with_instrument(cfg, Arc::new(cfg.instrument(&cfg.model)))
     }
 
     /// Engine on a prebuilt (shared) instrument, built by
-    /// `cfg.quality.instrument`; `cfg.model` is ignored.
+    /// `cfg.instrument`; `cfg.model` is ignored.
     pub fn with_instrument(cfg: EngineConfig, inst: Arc<Instrument>) -> Self {
         assert_eq!(inst.sample_rate, cfg.sample_rate);
         let cfg = EngineConfig { polyphony: cfg.quality.polyphony(cfg.polyphony), ..cfg };
