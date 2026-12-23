@@ -6,7 +6,7 @@ over all its measures, against the real pianos that do not buzz
 A step is kept if it removes measures from the red without raising the mean gap,
 or lowers the mean gap without adding any to the red. Passes repeat until one
 keeps nothing; the steps are then halved once, and the search goes on."""
-import argparse, hashlib, json, os, re, subprocess, sys, time, traceback
+import argparse, hashlib, json, os, re, subprocess, sys, time, tomllib, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "target", "release", "unsampled-piano-compare")
@@ -82,10 +82,18 @@ def log(msg):
 
 
 def span(lines, section):
+    """The lines of a table (None: the top one) as (first, past the last); None when
+    the preset has no such header."""
+    header = re.compile(r"\s*\[")
     if section is None:
-        return 0, next((i for i, l in enumerate(lines) if l.startswith("[")), len(lines))
-    start = lines.index(f"[{section}]") + 1
-    return start, next((i for i in range(start, len(lines)) if lines[i].startswith("[")), len(lines))
+        start = 0
+    else:
+        mine = re.compile(rf"\s*\[\s*{re.escape(section)}\s*\]\s*(#.*)?$")
+        at = next((i for i, l in enumerate(lines) if mine.match(l)), None)
+        if at is None:
+            return None
+        start = at + 1
+    return start, next((i for i in range(start, len(lines)) if header.match(lines[i])), len(lines))
 
 
 def fmt(v):
@@ -93,16 +101,9 @@ def fmt(v):
 
 
 def raw(text, sec, key):
-    """The value written for a key, as text; None when absent."""
-    lines = text.split("\n")
-    if sec is not None and f"[{sec}]" not in lines:
-        return None
-    a, e = span(lines, sec)
-    for i in range(a, e):
-        m = re.match(rf"{re.escape(key)}\s*=\s*(.*)$", lines[i])
-        if m:
-            return m.group(1).split("#")[0].strip()
-    return None
+    """A key's value, however the preset writes it; None when absent."""
+    table = tomllib.loads(text)
+    return (table if sec is None else table.get(sec, {})).get(key)
 
 
 def get(text, p):
@@ -110,15 +111,16 @@ def get(text, p):
     v = raw(text, sec, key)
     if v is None:
         return default
-    return float(v) if idx is None else float(v.strip("[]").split(",")[idx])
+    return float(v if idx is None else v[idx])
 
 
 def yields(text):
     """Whether the preset's bridge yields at least as much as when the strings' lower
     losses were heard without a buzz."""
-    if raw(text, "soundboard", "bridge_yield") != "true":
+    if raw(text, "soundboard", "bridge_yield") is not True:
         return False
-    g, corner = (float(raw(text, "soundboard", k) or d) for k, d in zip(("yield_conductance", "yield_corner"), DEFAULT_YIELD))
+    given = (raw(text, "soundboard", k) for k in ("yield_conductance", "yield_corner"))
+    g, corner = (d if v is None else float(v) for v, d in zip(given, DEFAULT_YIELD))
     return g >= HEARD_YIELD[0] and 0 < corner <= HEARD_YIELD[1]
 
 
@@ -129,21 +131,41 @@ def bounds(text, p):
 
 
 def put(text, p, value):
+    """The preset with one value changed, the rest of it as written. Exits when the
+    file writes that value in a way this cannot change (a dotted key, an inline table,
+    an array over several lines): the search would score another preset than it tells."""
     _, sec, key, idx, *_ = p
     lines = text.split("\n")
+    if span(lines, sec) is None:
+        lines += [f"[{sec}]", ""]
     a, e = span(lines, sec)
     for i in range(a, e):
-        m = re.match(rf"({re.escape(key)}\s*=\s*)(.*)$", lines[i])
+        m = re.match(rf"(\s*{re.escape(key)}\s*=\s*)(.*)$", lines[i])
         if m:
             if idx is None:
                 lines[i] = m.group(1) + fmt(value)
             else:
                 items = [x.strip() for x in m.group(2).split("#")[0].strip().strip("[]").split(",")]
-                items[idx] = fmt(value)
+                items[idx:idx + 1] = [fmt(value)]
                 lines[i] = m.group(1) + "[" + ", ".join(items) + "]"
-            return "\n".join(lines)
-    lines.insert(a, f"{key} = {fmt(value)}")
-    return "\n".join(lines)
+            break
+    else:
+        lines.insert(a, f"{key} = {fmt(value)}")
+    new = "\n".join(lines)
+    want = tomllib.loads(text)
+    table = want if sec is None else want.setdefault(sec, {})
+    if idx is None:
+        table[key] = float(fmt(value))
+    else:
+        table[key][idx] = float(fmt(value))
+    try:
+        written = tomllib.loads(new) == want
+    except tomllib.TOMLDecodeError:
+        written = False
+    if not written:
+        where = f"under [{sec}]" if sec else "before the first table"
+        sys.exit(f"{label(p)}: the preset writes it in a way this search cannot change; put it on one line of its own {where}")
+    return new
 
 
 # A real grand's C8 hammer strikes at 1/12 to 1/17 of its string (Conklin,
@@ -194,8 +216,12 @@ def within(text):
     floor could not be stepped back over it (the steps are tried from where it stands)."""
     for p in P:
         cur = get(text, p)
+        if cur is None:
+            continue
+        # (Before any scoring: a value the search could not change stops it here.)
+        put(text, p, cur)
         lo, hi = bounds(text, p)
-        if cur is not None and not lo <= cur <= hi:
+        if not lo <= cur <= hi:
             new = min(max(cur, lo), hi)
             log(f"BOUND {label(p)} {cur:.5g} -> {new:.5g}")
             text = put(text, p, new)

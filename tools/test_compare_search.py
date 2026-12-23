@@ -43,6 +43,36 @@ class Floors(unittest.TestCase):
             kept = cs.within(preset(HEARD, b2_top="3.0e-7", b2_high="1.5e-7"))
             self.assertEqual((cs.get(kept, B2_TOP), cs.get(kept, B2_HIGH)), (3.0e-7, 1.5e-7))
 
+    def test_the_file_may_be_written_by_hand(self):
+        off = HEARD.replace("true", "false")
+        by_hand = {
+            "a comment after the header": preset(off, b2_top="3.0e-7").replace("[losses]", "[losses] # strings"),
+            "spaces in the header": preset(off, b2_top="3.0e-7").replace("[losses]", " [ losses ]"),
+            "indented keys": preset(off, b2_top="3.0e-7").replace("b2_top", "  b2_top").replace("yield_corner", "\tyield_corner"),
+            "an indented corner": preset(HEARD.replace("yield_corner = 3000.0", "  yield_corner = 9000.0"), b2_top="3.0e-7"),
+        }
+        for name, text in by_hand.items():
+            with self.subTest(name):
+                self.assertGreaterEqual(min(self.search(text)), 3.9e-7)
+                self.assertGreaterEqual(min(self.search(preset(""), resumed=text)[1:]), 3.9e-7)
+        commented = preset(HEARD, b2_high="1.5e-7").replace("[soundboard]", "[soundboard] # board")
+        self.assertEqual(cs.bounds(commented, B2_HIGH)[0], 1.5e-7)
+
+    def test_what_it_cannot_change_stops_it_before_any_score(self):
+        rest = "\n[soundboard]\nbridge_yield = false\n"
+        for text in ("losses.b2_top = 3.0e-7" + rest, "losses = { b2_top = 3.0e-7 }" + rest, '[losses]\n"b2_top" = 3.0e-7' + rest):
+            with self.subTest(text), patch.object(cs, "evaluate") as evaluate, patch.object(cs, "log"), \
+                 patch.object(cs, "c8_off", return_value=""), patch.object(cs, "P", [B2_TOP]):
+                with self.assertRaises(SystemExit):
+                    cs.within(text)
+                evaluate.assert_not_called()
+
+    def test_the_shipped_preset_can_be_searched(self):
+        with open(cs.PRESET) as f:
+            text = f.read()
+        with patch.object(cs, "log"), patch.object(cs, "c8_off", return_value=""):
+            self.assertEqual(cs.within(text), text)
+
     def search(self, text, resumed=None):
         """Every b2_top the search scores, each trial better than the last."""
         seen = []

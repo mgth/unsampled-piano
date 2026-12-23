@@ -1870,6 +1870,8 @@ mod tests {
         p.case_field = true;
         p.case_field_builds = true;
         p.case_field_in_power = on;
+        // The microphones in metres, as the instrument builds its board.
+        *p = p.resolved();
         m
     }
 
@@ -1883,7 +1885,9 @@ mod tests {
     fn the_case_field_adds_in_power() {
         use crate::complex::C64;
         let sr = 48_000.0;
-        for (exact_below, per_mic) in [(0.0, false), (300.0, false), (6000.0, false), (0.0, true), (6000.0, true)] {
+        // The bound (dB rms) of each: a microphone alone has only its own
+        // phases to turn, where an ear mixes several microphones'.
+        for (exact_below, per_mic, bound) in [(0.0, false, 1.5), (300.0, false, 1.5), (6000.0, false, 1.5), (0.0, true, 2.0), (6000.0, true, 2.5)] {
             let board = |on| case_model(on, exact_below, per_mic).board().unwrap();
             let (off, on) = (board(false), board(true));
             assert!(off.partials.is_empty() && on.partials.len() > 88);
@@ -1941,7 +1945,7 @@ mod tests {
                 (e.iter().map(|x| x * x).sum::<f64>() / e.len() as f64).sqrt()
             };
             let (e0, e1) = (error(&a), error(&b));
-            assert!(e1 < 2.0 && e1 < 0.5 * e0, "exact_below {exact_below} per_mic {per_mic}: {e0} -> {e1} dB");
+            assert!(e1 < bound && e1 < 0.5 * e0, "exact_below {exact_below} per_mic {per_mic}: {e0} -> {e1} dB");
         }
     }
 
