@@ -1225,7 +1225,8 @@ const HELP: &[(&str, &str, &str)] = &[
          average over phases nobody can measure. Off: each mode's phase is drawn once, and some \
          keys fall on a cancellation, others on a sum. On: the phases are set, the modes' levels \
          untouched, so that every key's partials from 100 Hz to 6 kHz get that power at each ear. A choice \
-         among phases that are not known, not a measurement. Needs `case_field_builds`; nothing \
+         among phases that are not known, not a measurement. Needs `case_field_builds`, and four \
+         microphones at most: with more, neither has any effect. Nothing \
          while playing, about 0.2 s more when the instrument is built (docs/case_phase.md).",
     ),
     (

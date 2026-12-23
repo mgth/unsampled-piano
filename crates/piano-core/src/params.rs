@@ -2121,7 +2121,7 @@ impl PianoModel {
 
     /// Every key's first partials ([`crate::board::IN_POWER_PARTIALS`] at
     /// most, within [`crate::board::IN_POWER_RANGE`]): (key, ω in rad/s), the
-    /// fundamentals last, which each pass of the setting then favours.
+    /// fundamentals last.
     fn key_partials(&self) -> Vec<(u8, f64)> {
         let notes: Vec<_> = (21..=108u8).map(|n| (n, self.note(n))).collect();
         (1..=crate::board::IN_POWER_PARTIALS)

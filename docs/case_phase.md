@@ -14,11 +14,17 @@ Other rules were tried on paper, over 88 keys, three partials and three micropho
 
 ## Change
 
-The phases are set instead of drawn (`piano_core::board::case_in_power`). Each partial of each key (the first eight, 100 Hz to 6 kHz) gives one equation per ear: what is heard has the power of the direct sound plus the field's. The unknowns are the modes' phases at each microphone, starting from the draw. They are solved in turn by the least move (Kaczmarz's method), twelve passes, the fundamentals last. No mode's level changes, neither does the direct sound, nor any damping.
+The phases are set instead of drawn (`piano_core::board::case_in_power`). Each partial of each key (the first eight, 100 Hz to 6 kHz) gives one equation per ear: what is heard has the power of the direct sound plus the field's. The unknowns are the modes' phases at each microphone, starting from the draw. They are solved in turn by the least move (Kaczmarz's method): twelve passes over every partial, then five over each key's lowest alone. No mode's level changes, neither does the direct sound, nor any damping.
+
+- **The drive is the engine's own** (`KeyDrive`): at the key for the modes below `exact_below`, at the centres of its regions for the others.
+- **With an output per microphone** (`outputs_per_mic`), each microphone gets its own equation instead of the ears, and the pan does not count. A stereo mix made of those outputs is then not set.
+- **Four microphones at most.** With more, the board has no slot left for the case's field apart: neither `case_field_builds` nor this switch has any effect.
+
+**What stays.** In the low middle there are more partials than modes to turn, so not every equation can hold. On this preset the fundamentals come within 1.2 dB rms of the target per ear with the close pair (4.8 with the draw), 1.6 with the default microphones (5.0) and 0.9 at the player's seat (3.4); partials 2 to 4 within 1.6 to 2.3 (3.8 to 4.8). C4 is the worst, 3 dB short with the close pair and 6 with the default microphones: it shares its modes with stronger neighbours. The weakest partials are therefore taken last in each pass; taken in the keys' order, C4 fell 8 dB short with the close pair, lower than with the draw.
 
 **What it is not.** It is a choice among phases that nobody has measured, not a measurement. A fixed microphone in a real piano does hear such sums and cancellations: real grands jump by 3 to 4 dB from key to key too (below). What is kept here is the direct sound's own unevenness, which the board's geometry gives; what is removed is the part that came from a random number.
 
-Off, every preset renders bit for bit as before. On, it costs about 0.2 s each time the instrument is built (0.17 s measured on 8 threads, for 0.8 s of board modes) and nothing while playing. It is solved for the microphones in place, so moving them solves it again.
+Off, every preset renders bit for bit as before. On, it costs about 0.2 s each time the instrument is built (measured on 8 threads, for 0.8 s of board modes) and nothing while playing. It is solved for the microphones in place, so moving them solves it again.
 
 ## Result
 
@@ -28,21 +34,22 @@ ff, A-weighted, first 0.2 s. "Off trend": keys more than 4 dB from the median of
 |---|---|---|---|
 | Plath, BiVib, Liang, Helgesson | 3.0 to 3.9 dB | 1.3 to 2.1 dB | 1 to 7 |
 | default microphones, before | 4.3 | 2.4 | 13 |
-| **after** | 2.8 | 1.8 | 1 (C8) |
+| **after** | 2.9 | 1.8 | 2 (A7, C8) |
 | close pair, before | 4.7 | 2.6 | 8 |
-| **after** | 2.6 | 1.8 | 3 (A#4, B7, C8) |
+| **after** | 2.4 | 1.7 | 3 (A7, B7, C8) |
 | player's seat, before | 4.9 | 3.1 | 17 |
-| after | 4.5 | 3.0 | 18 |
+| after | 4.4 | 3.0 | 17 |
 
-At velocities 56 and 120: 3 and 1 keys off trend at the default microphones (13 and 13 before), 2 and 3 with the close pair (10 and 9), 17 and 18 at the player's seat (15 and 19).
+At velocities 56 and 120: 2 and 2 keys off trend at the default microphones (13 and 13 before), 2 and 3 with the close pair (10 and 9), 16 and 17 at the player's seat (15 and 19).
 
-Comparison tool on the preset: 888 measures off to 865, mean gap 1.224 to 1.210.
+Comparison tool on the preset: 888 measures off to 858, mean gap 1.224 to 1.202.
 
 ## What remains
 
-- **The player's seat** is hardly helped: outside the case the field is weak, and the direct sound's own dips stand (E5 −9 dB, C8 −11).
-- **C8, and B7 with the close pair**, are 6 to 11 dB under their neighbours with every set-up: the board's edge (docs/steinway_d_gaps.md, "B7 and C8"), not the phases.
-- **G#7** holds 9 dB more than its neighbours after 0.2 s, before and after.
-- **C#5's upper partials** (over 2 kHz, at 1.2–1.8 s, re its attack) are 5 dB louder than with the drawn phases, at the default microphones. Played by the user on 2026-12-23: no buzz any more. An older build was sounding on the same keyboard at the same time, so the level from key to key is still to be judged alone (docs/breadth_and_hold.md).
+- **The player's seat** is hardly helped: outside the case the field is weak, and the direct sound's own dips stand (E5 −10 dB, C8 −11).
+- **C8, and B7 with the close pair**, are 5 to 11 dB under their neighbours: the board's edge (docs/steinway_d_gaps.md, "B7 and C8"), not the phases.
+- **G#7** holds 10 dB more than its neighbours after 0.2 s at the default microphones, 9 before.
+- **C4's fundamental** is 8 dB (close pair) to 11 dB (default microphones) under its neighbours', 11 and 10 before; its level as a whole is within 4 dB of theirs.
+- **C#5's upper partials** (over 2 kHz, at 1.2–1.8 s, re its attack) are 5 dB louder than with the drawn phases, at the default microphones. Played by the user on 2026-12-23: no buzz any more. An older build was sounding on the same keyboard at the same time, so the level from key to key is still to be judged alone (docs/breadth_and_hold.md). The phases have been set a little differently since (the order of the partials): C#5's upper partials are the same within 1 dB, C5's 2 to 3 dB louder than in the version played.
 
-Test: `the_case_field_adds_in_power` (piano-core).
+Tests: `the_case_field_adds_in_power`, `the_pan_leaves_separate_outputs_alone` (piano-core).

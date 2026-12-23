@@ -24,9 +24,9 @@ P = [
     ("ripple", "unison", "width_bass", None, "mul", 1.5, None, 0.01, 1.0),
     ("ripple", "unison", "hit_spread", None, "mul", 1.3, 0.3, 0.02, 2.0),
     ("late decay", "losses", "b2", None, "mul", 1.25, None, 1e-8, 1e-6),
-    # Never under the preset's 3.0e-7, which holds with the bridge's yield on only:
-    # lower, or without the yield, the lines measures gain and the keyboard buzzes
-    # (heard three times, docs/compare_search.md, "Third run"; docs/breadth_and_hold.md).
+    # Never under the preset's values: lower, the lines measures gain and the keyboard
+    # buzzes (heard three times, docs/compare_search.md, "Third run"; docs/breadth_and_hold.md).
+    # They hold with the bridge's yield only: without it, WITHOUT_YIELD's floors.
     ("late decay", "losses", "b2_top", None, "mul", 1.25, None, 3.0e-7, 2e-6),
     ("late decay", "losses", "b2_high", None, "mul", 1.4, None, 1.5e-7, 2e-6),
     ("late decay", "losses", "b1_floor", None, "add", 0.05, None, 0.0, 1.0),
@@ -65,6 +65,14 @@ P = [
      ("tuning", "stretch", "k_b", None, "mul", 1.1, None, 0.03, 0.2),
      ("tuning", "stretch", "c", None, "add", 0.3, None, -5.0, 3.0)]
 
+# The floors of the strings' losses without the bridge's yield that the preset's were
+# heard with (`yields`): b2_top's from the third run's listening.
+WITHOUT_YIELD = {("losses", "b2_top"): 3.9e-7, ("losses", "b2_high"): 1e-8}
+# That yield, at least: its conductance (s/kg) and at most its corner (Hz); and the
+# engine's values for what a preset leaves out (SoundboardParams::GRAND_2M).
+HEARD_YIELD = (2.0e-3, 3000.0)
+DEFAULT_YIELD = (1.0e-3, 3000.0)
+
 
 def log(msg):
     line = time.strftime("%H:%M:%S ") + msg
@@ -84,16 +92,40 @@ def fmt(v):
     return repr(round(float(v), 10))
 
 
-def get(text, p):
-    _, sec, key, idx, _, _, default, _, _ = p
+def raw(text, sec, key):
+    """The value written for a key, as text; None when absent."""
     lines = text.split("\n")
+    if sec is not None and f"[{sec}]" not in lines:
+        return None
     a, e = span(lines, sec)
     for i in range(a, e):
         m = re.match(rf"{re.escape(key)}\s*=\s*(.*)$", lines[i])
         if m:
-            v = m.group(1).split("#")[0].strip()
-            return float(v) if idx is None else float(v.strip("[]").split(",")[idx])
-    return default
+            return m.group(1).split("#")[0].strip()
+    return None
+
+
+def get(text, p):
+    _, sec, key, idx, _, _, default, _, _ = p
+    v = raw(text, sec, key)
+    if v is None:
+        return default
+    return float(v) if idx is None else float(v.strip("[]").split(",")[idx])
+
+
+def yields(text):
+    """Whether the preset's bridge yields at least as much as when the strings' lower
+    losses were heard without a buzz."""
+    if raw(text, "soundboard", "bridge_yield") != "true":
+        return False
+    g, corner = (float(raw(text, "soundboard", k) or d) for k, d in zip(("yield_conductance", "yield_corner"), DEFAULT_YIELD))
+    return g >= HEARD_YIELD[0] and 0 < corner <= HEARD_YIELD[1]
+
+
+def bounds(text, p):
+    """The range a value is searched in, for this preset."""
+    lo = p[7] if yields(text) else WITHOUT_YIELD.get((p[1], p[2]), p[7])
+    return lo, p[8]
 
 
 def put(text, p, value):
@@ -162,7 +194,7 @@ def within(text):
     floor could not be stepped back over it (the steps are tried from where it stands)."""
     for p in P:
         cur = get(text, p)
-        lo, hi = p[7], p[8]
+        lo, hi = bounds(text, p)
         if cur is not None and not lo <= cur <= hi:
             new = min(max(cur, lo), hi)
             log(f"BOUND {label(p)} {cur:.5g} -> {new:.5g}")
@@ -256,7 +288,8 @@ def main():
                         log(f"SKIP {label(p)}: absent")
                         break
                     new = cur * step ** sign if p[4] == "mul" else cur + sign * step
-                    if not p[7] <= new <= p[8]:
+                    lo, hi = bounds(text, p)
+                    if not lo <= new <= hi:
                         break
                     trial = put(text, p, new)
                     off = c8_off(trial)
