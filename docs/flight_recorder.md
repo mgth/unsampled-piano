@@ -1,6 +1,6 @@
 # Flight recorder
 
-Status as of 2026-10-27.
+Status as of 2026-12-23.
 
 A fault heard while playing, now and then, cannot always be brought back on demand. The standalone player can keep a flight recorder (`--blackbox`, or `blackbox = true` in `play.toml`; off by default):
 
@@ -33,3 +33,5 @@ The test `flight_recorder_keeps_what_was_played` (piano-play) plays in irregular
 ## Limits
 
 - Before 2026-10-27 the recordings missed the interface's edits and rebuilt instruments: a session where the sound was changed does not replay (one with the output gain raised and the microphones moved came out uncorrelated with what was heard).
+
+"Keys sound when the piano starts, with nobody at the keyboard." Two recordings out of three began with 34 and 76 note events, all within 21 ms of the start: phrases played earlier, while the piano was closed. The keyboard (a Studiologic SL Studio) keeps what is played while no program has its port open, and sends it at once when one opens it; reading the port directly, without the player, gives the same burst once and nothing the second time. The player now leaves out the note-ons of the keyboard it connects for 200 ms after each connection; the note-offs and the pedals pass. Test `notes_kept_by_the_keyboard_are_left_out`.
