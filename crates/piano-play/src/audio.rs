@@ -367,7 +367,9 @@ impl Audio {
             };
             match src {
                 Some(s) => {
+                    self.keyboard.connecting();
                     let _ = running.connect(s, &names.midi_in);
+                    self.keyboard.connected();
                     eprintln!("  keyboard: {s}");
                     self.midi_now = Some(s.clone());
                 }
@@ -634,19 +636,22 @@ fn midir_input(
     };
     let port_name = name(&p);
     eprintln!("MIDI input: {port_name}");
+    let input = keyboard.clone();
+    keyboard.connecting();
     let conn = midi_in
         .connect(
             &p,
             "unsampled-piano-in",
             move |_, msg, _| {
-                if let Some(ev) = keyboard.decode(msg) {
+                if let Some(ev) = input.decode(msg) {
                     let _ = tx.push(ev);
                 }
             },
             (),
         )
-        .map_err(|e| e.to_string())?;
-    Ok((Some(conn), Some(port_name)))
+        .map_err(|e| e.to_string());
+    keyboard.connected();
+    Ok((Some(conn?), Some(port_name)))
 }
 
 /// JACK port prefix (node description, else name) of PipeWire's default

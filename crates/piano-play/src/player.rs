@@ -11,7 +11,7 @@ use piano_core::upsample::Upsampler;
 use piano_core::{Event, TimedEvent};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Engine block limit; host buffers are rendered in pieces of this size.
 pub const MAX_BLOCK: usize = 1024;
@@ -28,15 +28,31 @@ pub struct Stats {
     pub clock: AtomicU64,
 }
 
+/// How long after its connection the keyboard's note-ons are left out: a
+/// keyboard played while nothing listened to it can keep the notes and send
+/// them all at once when its port opens (measured on a Studiologic SL
+/// Studio: up to 76 events, all within 21 ms of the start).
+const STALE: Duration = Duration::from_millis(200);
+
 /// The keyboard's MIDI messages as the player takes them: from one channel
 /// or all, the sustain pedal turned round for keyboards whose pedal works
-/// the other way. Set while playing (atomics: the audio thread and midir's
-/// read them). MIDI files are not filtered.
-#[derive(Default)]
+/// the other way, without the notes played before the connection. Set while
+/// playing (atomics: the audio thread and midir's read them). MIDI files are
+/// not filtered.
 pub struct KeyboardInput {
     /// 1–16, 0: every channel.
     channel: AtomicU8,
     invert_sustain: AtomicBool,
+    /// Note-ons are left out until this time (µs since `origin`); u64::MAX
+    /// while connecting.
+    notes_from: AtomicU64,
+    origin: Instant,
+}
+
+impl Default for KeyboardInput {
+    fn default() -> Self {
+        Self { channel: AtomicU8::new(0), invert_sustain: AtomicBool::new(false), notes_from: AtomicU64::new(0), origin: Instant::now() }
+    }
 }
 
 impl KeyboardInput {
@@ -45,8 +61,28 @@ impl KeyboardInput {
         self.invert_sustain.store(invert_sustain, Ordering::Relaxed);
     }
 
+    /// The keyboard is about to be connected: no note-on until
+    /// [`connected`](Self::connected), however long it takes.
+    pub fn connecting(&self) {
+        self.notes_from.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    /// The connection is made (or given up): note-ons pass again after
+    /// [`STALE`].
+    pub fn connected(&self) {
+        self.notes_from.store(self.now_us() + STALE.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    fn now_us(&self) -> u64 {
+        self.origin.elapsed().as_micros() as u64
+    }
+
     /// The event of a message from the keyboard, if the player takes it.
     pub fn decode(&self, msg: &[u8]) -> Option<Event> {
+        self.decode_at(msg, self.now_us())
+    }
+
+    fn decode_at(&self, msg: &[u8], now_us: u64) -> Option<Event> {
         let channel = self.channel.load(Ordering::Relaxed);
         let status = *msg.first()?;
         // Channel messages (0x80–0xEF) of another channel are left out.
@@ -54,6 +90,10 @@ impl KeyboardInput {
             return None;
         }
         match piano_host::decode_midi(msg)? {
+            // Played before the connection. The note-offs pass (a key held
+            // through a reconnection is let go; without its note-on, one does
+            // nothing), and the pedals, whose last position counts.
+            Event::NoteOn { velocity: 1.., .. } if now_us < self.notes_from.load(Ordering::Relaxed) => None,
             Event::Control { cc: 64, value } if self.invert_sustain.load(Ordering::Relaxed) => {
                 Some(Event::Control { cc: 64, value: 127 - value.min(127) })
             }
@@ -519,5 +559,25 @@ mod tests {
         assert_eq!(k.decode(&[0xB3, 67, 127]), Some(Event::Control { cc: 67, value: 127 }));
         k.set(None, false);
         assert_eq!(k.decode(&[0xB5, 64, 127]), Some(Event::Control { cc: 64, value: 127 }));
+    }
+
+    #[test]
+    fn notes_kept_by_the_keyboard_are_left_out() {
+        let k = KeyboardInput::default();
+        let on = Some(Event::NoteOn { note: 60, velocity: 100 });
+        assert_eq!(k.decode(&[0x90, 60, 100]), on);
+        // While connecting, however long it takes: no note-on, but the
+        // note-offs (velocity 0 too) and the pedals.
+        k.connecting();
+        assert_eq!(k.decode_at(&[0x90, 60, 100], 3_600_000_000), None);
+        assert_eq!(k.decode(&[0x80, 60, 64]), Some(Event::NoteOff { note: 60, velocity: 64 }));
+        assert_eq!(k.decode(&[0x90, 60, 0]), Some(Event::NoteOn { note: 60, velocity: 0 }));
+        assert_eq!(k.decode(&[0xB0, 64, 127]), Some(Event::Control { cc: 64, value: 127 }));
+        // Then for a moment after the connection.
+        k.connected();
+        let from = k.notes_from.load(Ordering::Relaxed);
+        assert!(from >= STALE.as_micros() as u64 && from < u64::MAX);
+        assert_eq!(k.decode_at(&[0x90, 60, 100], from - 1), None);
+        assert_eq!(k.decode_at(&[0x90, 60, 100], from), on);
     }
 }
