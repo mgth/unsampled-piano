@@ -31,7 +31,7 @@ use std::f64::consts::TAU;
 pub const FORCED_MAX_HZ: f64 = 8000.0;
 
 /// Version of the cached tables' contents.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// The bank's response at ω of one damped mode (frequency `freq_hz`, decay
 /// `sigma`) to a real input of gain `g`, read through the complex weight
@@ -151,9 +151,12 @@ impl<'a> Forced<'a> {
 
 /// ΔH for every key's clusters: `freqs[key][cluster]` (Hz; 0 or above
 /// [`FORCED_MAX_HZ`]: none), `[key][cluster][mic]`. From the disk when the
-/// same board, microphones and frequencies were computed before.
+/// same board, microphones and frequencies were computed before, its modes
+/// under the same damping: the strings' load on them (the damped keys) is
+/// not among the board's parameters.
 pub fn corrections(sb: &Soundboard, freqs: &[Vec<f64>], sample_rate: f64) -> Option<Vec<Vec<Vec<C64>>>> {
-    let text = format!("{VERSION} {:?} {sample_rate} {freqs:?}", sb.params);
+    let modes: Vec<(f64, f64)> = sb.modes.iter().map(|m| (m.omega, sb.sigma(m))).collect();
+    let text = format!("{VERSION} {:?} {modes:?} {sample_rate} {freqs:?}", sb.params);
     let key = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3));
     let path = cache_dir().map(|d| d.join(format!("{key:016x}.bin")));
     if let Some(c) = path.as_deref().and_then(|p| read(p, key, freqs)) {
@@ -434,6 +437,29 @@ mod tests {
         let shapes = sb.bridge_shapes(21);
         let at_key = forced.delta_with(&shapes, |i| C64::new(shapes[i] / sr, 0.0), 385.0);
         assert!((bank[0] + at_key[0] - exact[0]).norm() > 0.05 * exact[0].norm(), "the regions' drive is the key's here");
+    }
+
+    /// Dampers on more or fewer strings change the board's damping, not its
+    /// parameters: the corrections kept on disk for one are not the other's.
+    #[test]
+    fn the_strings_load_has_its_own_corrections() {
+        let sr = 48_000.0;
+        let mut freqs = vec![Vec::new(); 88];
+        for (note, f) in [(48usize, 131.0), (84, 385.0)] {
+            freqs[note - 21] = vec![f];
+        }
+        let at = |highest: u8| {
+            let mut sb = board();
+            let mut model = crate::params::PianoModel::default();
+            model.damper.highest_note = highest;
+            sb.load_strings(&model.damped_strings());
+            let forced = Forced::new(&sb, sr).unwrap();
+            let clean: Vec<Vec<Vec<C64>>> = (0..88).map(|k| freqs[k].iter().map(|&f| forced.delta(21 + k as u8, &sb.bridge_shapes(21 + k as u8), f)).collect()).collect();
+            (corrections(&sb, &freqs, sr).unwrap(), clean)
+        };
+        let (a, b) = (at(86), at(70));
+        assert!(a.1 != b.1, "the load changes nothing here");
+        assert!(a.0 == a.1 && b.0 == b.1, "corrections of another load");
     }
 
     /// A mode driven at its own frequency radiates as the bank has it.

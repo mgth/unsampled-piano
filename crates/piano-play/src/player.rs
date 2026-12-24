@@ -225,12 +225,11 @@ impl Player {
                 self.piece.push(TimedEvent { frame: frame as u32, event: e.event });
                 i += 1;
             }
-            let n_ch = self.engine.outputs(self.channels);
-            {
+            let n_ch = {
                 let mut it = self.buf.iter_mut();
                 let mut o: [&mut [f32]; MAX_CHANNELS] = std::array::from_fn(|_| it.next().map_or(&mut [][..], |v| &mut v[..n]));
-                self.engine.process_channels(&self.piece, &mut o[..n_ch]);
-            }
+                self.engine.process_channels(&self.piece, &mut o[..self.channels])
+            };
             if let Some(b) = &self.blackbox {
                 let (swap, events) = self.engine.journal();
                 b.block(swap, events, &self.buf[0][..n], &self.buf[1][..n]);

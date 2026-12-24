@@ -34,7 +34,7 @@ pub fn replay(rec: &Recording) -> [Vec<f32>; 2] {
     let (mut start, mut next, mut swap) = (0usize, 0usize, 0usize);
     // The outputs past the first two: rendered (the limiter hears them), not
     // kept, as the recorder does.
-    let mut more = vec![vec![0.0f32; cfg.max_block]; crate::slot::MAX_CHANNELS - 2];
+    let mut more = vec![vec![0.0f32; cfg.max_block]; cfg.channels.clamp(2, crate::slot::MAX_CHANNELS) - 2];
     let mut block: Vec<TimedEvent> = Vec::with_capacity(256);
     for &(len, count) in &rec.runs {
         for _ in 0..count {
@@ -54,10 +54,8 @@ pub fn replay(rec: &Recording) -> [Vec<f32>; 2] {
                 block.push(TimedEvent { frame: (rec.events[next].0 as usize - start) as u32, event: rec.events[next].1 });
                 next += 1;
             }
-            // (Chosen before an injected instrument comes in, as the player.)
-            let n = slot.outputs(cfg.channels);
             let mut out: Vec<&mut [f32]> = vec![&mut l[start..start + len], &mut r[start..start + len]];
-            out.extend(more[..n - 2].iter_mut().map(|c| &mut c[..len]));
+            out.extend(more.iter_mut().map(|c| &mut c[..len]));
             slot.process_channels(&block, &mut out);
             start += len;
         }

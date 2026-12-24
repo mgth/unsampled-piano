@@ -82,8 +82,10 @@ pub struct EngineSlot {
     /// The engine that came in, as built afresh would be it when it came
     /// in (its live edits included, before the block's events).
     swap_model: piano_core::params::PianoModel,
+    /// An engine has played on separate outputs ([`plays_apart`]).
+    apart: bool,
     /// Output of each replaced engine this block (as many channels as the
-    /// caller's).
+    /// block's).
     out: [[Vec<f32>; MAX_CHANNELS]; SLOTS],
     /// Workers shared by the engines: lent to the current one when it plays
     /// alone, else running the engines side by side.
@@ -115,6 +117,14 @@ pub struct EngineSlot {
 /// every block in between: a single look per frame would catch the board's
 /// beats at random points (temporal aliasing) and miss most blows.
 const OBSERVE_HZ: f64 = 60.0;
+
+/// Whether `e` plays one output per microphone on a host with `channels`:
+/// its set-up asks for it, and they fit (more than a stereo pair, which is
+/// how a stereo host is told, whatever the number of microphones). The rule
+/// it was built by, too ([`piano_core::EngineConfig::instrument`]).
+fn plays_apart(e: &Engine, channels: usize) -> bool {
+    e.per_mic() && channels > 2 && e.channels() <= channels
+}
 
 impl EngineSlot {
     #[allow(clippy::too_many_arguments)]
@@ -150,6 +160,7 @@ impl EngineSlot {
             journal_from: 0,
             swapped: false,
             swap_model: stage,
+            apart: false,
             out: std::array::from_fn(|_| std::array::from_fn(|_| vec![0.0; cfg.max_block])),
             pool,
             sample_rate: cfg.sample_rate,
@@ -279,26 +290,15 @@ impl EngineSlot {
         self.process_channels(events, &mut [left, right]);
     }
 
-    /// Channels the current engine's set-up asks for: one per microphone
-    /// (`outputs_per_mic`), else 2.
-    pub fn channels(&self) -> usize {
-        self.current.channels()
-    }
-
-    /// How many of a host's `available` output channels to render the next
-    /// block into ([`Self::process_channels`]): all of them where the set-up
-    /// asks for one per microphone and they fit (more than a stereo pair,
-    /// which is how the engine tells a stereo host), else 2, the stereo mix.
-    pub fn outputs(&self, available: usize) -> usize {
-        let separate = self.current.per_mic() && available > 2 && self.channels() <= available;
-        if separate { available.min(MAX_CHANNELS) } else { 2 }
-    }
-
-    /// [`Self::process_stereo`] into `out` (1 to [`MAX_CHANNELS`] channels
-    /// of the same length, overwritten): one per microphone when the
-    /// set-up asks for it and there are more than two, else the stereo mix
-    /// in the first two; the others silent.
-    pub fn process_channels(&mut self, events: &[TimedEvent], out: &mut [&mut [f32]]) {
+    /// [`Self::process_stereo`] into `out`, every channel the host has (1 to
+    /// [`MAX_CHANNELS`] of the same length, overwritten). Each engine, the
+    /// current one and those finishing their notes, plays on the outputs it
+    /// was built for ([`plays_apart`]): one per microphone, or the stereo mix
+    /// in the first two; the others silent. Returns how many channels may
+    /// hold sound: two until an engine plays apart, then all of them (what
+    /// is left in the output stage's delay, and in the caller's filters,
+    /// comes out).
+    pub fn process_channels(&mut self, events: &[TimedEvent], out: &mut [&mut [f32]]) -> usize {
         let len = out.first().map_or(0, |o| o.len());
         // Checked here, on the caller's thread: the parallel path rebuilds the
         // output slices from raw pointers and `len`.
@@ -321,6 +321,11 @@ impl EngineSlot {
             }
             swapped = true;
         }
+        let host = out.len();
+        self.apart |= std::iter::once(&self.current).chain(self.retiring.iter().flatten().map(|r| &r.engine)).any(|e| plays_apart(e, host));
+        let n_ch = if self.apart { host } else { host.min(2) };
+        let (out, silent) = out.split_at_mut(n_ch);
+        silent.iter_mut().for_each(|o| o.fill(0.0));
 
         self.ev_new.clear();
         self.ev_old.clear();
@@ -369,7 +374,6 @@ impl EngineSlot {
         }
 
         self.render(out);
-        let n_ch = out.len();
         let quiet_after = (QUIET_S * self.sample_rate) as usize;
         let retire_after = (RETIRE_AFTER_S * self.sample_rate) as usize;
         let fade_len = (FADE_S * self.sample_rate) as usize;
@@ -437,6 +441,7 @@ impl EngineSlot {
             self.shared.observed.store(&self.held);
             self.held.clear();
         }
+        n_ch
     }
 
     /// The compressor and the limiter on the engines' sum, each span of the
@@ -517,7 +522,7 @@ impl EngineSlot {
     fn render(&mut self, out: &mut [&mut [f32]]) {
         let len = out[0].len();
         let n_ch = out.len();
-        let per_mic = |e: &Engine| n_ch > 2 && e.per_mic();
+        let per_mic = |e: &Engine| plays_apart(e, n_ch);
         let mut busy = [0usize; SLOTS];
         let mut n = 0;
         for (i, r) in self.retiring.iter().enumerate() {

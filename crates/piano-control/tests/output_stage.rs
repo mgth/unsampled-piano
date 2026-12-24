@@ -222,12 +222,14 @@ fn a_live_edit_during_a_rebuild_replays_exactly() {
     }
 }
 
-/// One output per microphone, asked for while playing: the recorder keeps
-/// the first two outputs, and the replay gives them back sample for sample,
-/// with room for the four microphones (all panned left: a stereo mix would
-/// leave the right silent) and without.
+/// One output per microphone, switched on while playing, then off again:
+/// each instrument keeps the outputs it was built for, from its first block
+/// to its last note, whatever the other one plays on. The recorder keeps the
+/// first two outputs, and the replay gives them back sample for sample.
+/// Four microphones, all panned left (the stereo mix leaves the right
+/// silent), with room for them and without.
 #[test]
-fn separate_outputs_replay_exactly() {
+fn separate_outputs_switched_while_playing() {
     use piano_params::Value;
     for (channels, separate) in [(8, true), (2, false)] {
         let mut model = PianoModel { output_gain_db: 24.0, ..PianoModel::default() };
@@ -238,10 +240,12 @@ fn separate_outputs_replay_exactly() {
         let (mut control, mut slot) = piano_control::new(model, cfg);
         let mut rec = piano_control::replay::Recording { cfg, runs: vec![], events: vec![], swaps: vec![] };
         let (mut left, mut right, mut start) = (Vec::new(), Vec::new(), 0u64);
-        // As the player: `outputs`, then the block, its journal and its
-        // first two channels to the recorder.
+        // As the player: the block, its journal and its first two channels
+        // to the recorder. Returns whether an instrument came in, and the
+        // peaks of the right channel and of the fourth.
         let mut play = |slot: &mut piano_control::EngineSlot, events: &[TimedEvent]| {
-            let mut buf = vec![[0.0f32; BS]; slot.outputs(channels)];
+            // (Not silent before: what is not played must be cleared.)
+            let mut buf = vec![[1.0f32; BS]; channels];
             slot.process_channels(events, &mut buf.iter_mut().map(|b| &mut b[..]).collect::<Vec<_>>());
             let (swap, applied) = slot.journal();
             rec.swaps.extend(swap.map(|m| (start, *m)));
@@ -249,20 +253,35 @@ fn separate_outputs_replay_exactly() {
             left.extend_from_slice(&buf[0]);
             right.extend_from_slice(&buf[1]);
             start += BS as u64;
-            swap.is_some()
+            (swap.is_some(), peak(&buf[1]), buf.get(3).map_or(0.0, |b| peak(b)))
         };
         let chord = [48, 60, 64, 67, 72, 76].map(|note| TimedEvent { frame: 0, event: Event::NoteOn { note, velocity: 120 } });
-        for b in 0..20 {
-            play(&mut slot, if b == 0 { &chord } else { &[] });
-        }
-        control.set("soundboard.outputs_per_mic", Value::Bool(true));
-        let t = std::time::Instant::now();
-        while !play(&mut slot, &[]) {
-            assert!(t.elapsed() < std::time::Duration::from_secs(20), "timed out");
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        for b in 0..40 {
-            play(&mut slot, if b == 0 { &chord } else { &[] });
+        // Plays `on` with every block until the rebuilt instrument comes in,
+        // whose first block it returns.
+        let mut switch = |to: bool, on: &[TimedEvent], play: &mut dyn FnMut(&mut piano_control::EngineSlot, &[TimedEvent]) -> (bool, f32, f32)| {
+            control.set("soundboard.outputs_per_mic", Value::Bool(to));
+            let t = std::time::Instant::now();
+            loop {
+                let b = play(&mut slot, on);
+                if b.0 {
+                    return b;
+                }
+                assert_eq!((b.1 > 0.0, b.2 > 0.0), (!to && separate, !to && separate), "{channels} channels, before {to}");
+                assert!(t.elapsed() < std::time::Duration::from_secs(20), "timed out");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        // On: the stereo instrument alone, then the new one's first block,
+        // its chord on the four outputs at once.
+        let first = switch(true, &chord, &mut play);
+        assert_eq!((first.1 > 0.0, first.2 > 0.0), (separate, separate), "{channels} channels: {first:?}");
+        // Off: the chord held on by the replaced instrument stays on its
+        // four outputs under the new one's stereo mix.
+        let last = switch(false, &[], &mut play);
+        assert_eq!((last.1 > 0.0, last.2 > 0.0), (separate, separate), "{channels} channels: {last:?}");
+        for _ in 0..40 {
+            let b = play(&mut slot, &[]);
+            assert_eq!((b.1 > 0.0, b.2 > 0.0), (separate, separate), "{channels} channels: {b:?}");
         }
         rec.runs = vec![(BS, left.len() / BS)];
         assert!(peak(&left) > 0.05 && (peak(&right) > 0.05) == separate, "{channels} channels");
