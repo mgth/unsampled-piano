@@ -15,7 +15,7 @@
 //! mode's weight at ω_n as acceleration weights, through its delay zones
 //! (`radiation_delays`), driven as the engine drives it: at the key itself
 //! for the modes below `exact_below`, at the centres of the key's regions
-//! for the others ([`Forced::drive`]). The case's field (`case_field`) is statistical by
+//! for the others ([`board::KeyDrive`]). The case's field (`case_field`) is statistical by
 //! design and stays the bank's; so do the modes above the built board's.
 //! The coupled modes then add Re(ΔH·w·z) at each microphone, w their bridge
 //! force weight: the correction rides on the strings' own states.
@@ -31,7 +31,7 @@ use std::f64::consts::TAU;
 pub const FORCED_MAX_HZ: f64 = 8000.0;
 
 /// Version of the cached tables' contents.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// The bank's response at ω of one damped mode (frequency `freq_hz`, decay
 /// `sigma`) to a real input of gain `g`, read through the complex weight
@@ -57,23 +57,8 @@ pub struct Forced<'a> {
     count: usize,
     step: usize,
     sample_rate: f64,
-    /// The first board modes, which the engine drives at each key itself
-    /// (those below `exact_below`, [`board::LowDrive`]); the others take
-    /// the key's force at its regions' centres.
-    keyed: usize,
-    /// The bridge shapes of every region's centre, `[region][mode]`.
-    regions: Vec<Vec<f64>>,
-}
-
-/// How many of the board's modes the engine drives at each key itself: as
-/// [`board::LowDrive::new`] counts them among the modes the bank runs.
-fn keyed_modes(sb: &Soundboard, sample_rate: f64) -> usize {
-    let below = sb.params.exact_below;
-    if below <= 0.0 {
-        return 0;
-    }
-    let nyq = 0.45 * sample_rate;
-    sb.modes.iter().map(|md| md.omega / TAU).filter(|f| *f < nyq).take_while(|f| *f < below).count()
+    /// How the engine drives the modes from a key's bridge force.
+    drive: board::KeyDrive,
 }
 
 impl<'a> Forced<'a> {
@@ -107,8 +92,7 @@ impl<'a> Forced<'a> {
                 (f, sb.sigma(md), C64::new(1.0, sb.sigma(md) / md.omega), w)
             })
             .collect();
-        let regions = (0..board::REGIONS).map(|r| sb.bridge_shapes(board::region_center_note(r))).collect();
-        Some(Self { sb, ff, modes, count, step, sample_rate, keyed: keyed_modes(sb, sample_rate), regions })
+        Some(Self { sb, ff, modes, count, step, sample_rate, drive: board::KeyDrive::new(sb, sample_rate) })
     }
 
     pub fn mics(&self) -> usize {
@@ -117,23 +101,9 @@ impl<'a> Forced<'a> {
 
     /// The engine's gain from `note`'s bridge force at ω (rad/s) to board
     /// mode `n` (per sample, as the bank's inputs), `shapes` the key's own
-    /// bridge shapes. The modes below `exact_below` are driven at the key
-    /// itself. The others take the force at the centres of its regions
-    /// (`Voice::mix`): whole at its own region when the low modes have
-    /// their own drive, else its low band shared between the two regions
-    /// around the key ([`board::region_weights`]).
+    /// bridge shapes ([`board::KeyDrive::shape`]).
     pub fn drive(&self, note: u8, shapes: &[f64], n: usize, omega: f64) -> C64 {
-        let t = 1.0 / self.sample_rate;
-        if n < self.keyed {
-            return C64::new(shapes[n] * t, 0.0);
-        }
-        let own = self.regions[board::region_of(note)][n];
-        if self.keyed > 0 {
-            return C64::new(own * t, 0.0);
-        }
-        let lp = crate::voice::share_lowpass(omega, self.sample_rate);
-        let shared = board::region_weights(note).iter().fold(0.0, |s, &(r, w)| s + w as f64 * self.regions[r][n]);
-        (lp.scale(shared) + (C64::ONE - lp).scale(own)).scale(t)
+        self.drive.shape(note, shapes, n, omega).scale(1.0 / self.sample_rate)
     }
 
     /// ΔH at each microphone (Pa per N of bridge force) for `note`'s bridge
@@ -181,9 +151,12 @@ impl<'a> Forced<'a> {
 
 /// ΔH for every key's clusters: `freqs[key][cluster]` (Hz; 0 or above
 /// [`FORCED_MAX_HZ`]: none), `[key][cluster][mic]`. From the disk when the
-/// same board, microphones and frequencies were computed before.
+/// same board, microphones and frequencies were computed before, its modes
+/// under the same damping: the strings' load on them (the damped keys) is
+/// not among the board's parameters.
 pub fn corrections(sb: &Soundboard, freqs: &[Vec<f64>], sample_rate: f64) -> Option<Vec<Vec<Vec<C64>>>> {
-    let text = format!("{VERSION} {:?} {sample_rate} {freqs:?}", sb.params);
+    let modes: Vec<(f64, f64)> = sb.modes.iter().map(|m| (m.omega, sb.sigma(m))).collect();
+    let text = format!("{VERSION} {:?} {modes:?} {sample_rate} {freqs:?}", sb.params);
     let key = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3));
     let path = cache_dir().map(|d| d.join(format!("{key:016x}.bin")));
     if let Some(c) = path.as_deref().and_then(|p| read(p, key, freqs)) {
@@ -439,7 +412,7 @@ mod tests {
             let forced = Forced::new(&sb, sr).unwrap();
             let modes = board::board_modes(&sb, sr);
             let keyed = board::LowDrive::new(&sb, &modes, exact_below, sr).filter(|_| exact_below > 0.0).map_or(0, |l| l.n);
-            assert_eq!(forced.keyed, keyed, "exact_below {exact_below}");
+            assert_eq!(forced.drive.keyed, keyed, "exact_below {exact_below}");
             assert!(match exact_below as u32 {
                 0 => keyed == 0,
                 200 => keyed > 0 && keyed < modes.len(),
@@ -464,6 +437,29 @@ mod tests {
         let shapes = sb.bridge_shapes(21);
         let at_key = forced.delta_with(&shapes, |i| C64::new(shapes[i] / sr, 0.0), 385.0);
         assert!((bank[0] + at_key[0] - exact[0]).norm() > 0.05 * exact[0].norm(), "the regions' drive is the key's here");
+    }
+
+    /// Dampers on more or fewer strings change the board's damping, not its
+    /// parameters: the corrections kept on disk for one are not the other's.
+    #[test]
+    fn the_strings_load_has_its_own_corrections() {
+        let sr = 48_000.0;
+        let mut freqs = vec![Vec::new(); 88];
+        for (note, f) in [(48usize, 131.0), (84, 385.0)] {
+            freqs[note - 21] = vec![f];
+        }
+        let at = |highest: u8| {
+            let mut sb = board();
+            let mut model = crate::params::PianoModel::default();
+            model.damper.highest_note = highest;
+            sb.load_strings(&model.damped_strings());
+            let forced = Forced::new(&sb, sr).unwrap();
+            let clean: Vec<Vec<Vec<C64>>> = (0..88).map(|k| freqs[k].iter().map(|&f| forced.delta(21 + k as u8, &sb.bridge_shapes(21 + k as u8), f)).collect()).collect();
+            (corrections(&sb, &freqs, sr).unwrap(), clean)
+        };
+        let (a, b) = (at(86), at(70));
+        assert!(a.1 != b.1, "the load changes nothing here");
+        assert!(a.0 == a.1 && b.0 == b.1, "corrections of another load");
     }
 
     /// A mode driven at its own frequency radiates as the bank has it.

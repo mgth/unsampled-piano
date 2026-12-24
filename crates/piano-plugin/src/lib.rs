@@ -128,7 +128,7 @@ impl Plugin for Piano {
     /// state the host restored if any.
     fn activate(
         &mut self,
-        _layout: &AudioIOLayout,
+        layout: &AudioIOLayout,
         buffer_config: &BufferConfig,
         context: &mut impl ActivateContext<Self>,
     ) -> bool {
@@ -136,7 +136,9 @@ impl Plugin for Piano {
         params.restored.store(false, Ordering::Release);
         let model = params.model();
         self.sample_rate = buffer_config.sample_rate as f64;
-        let cfg = EngineConfig { sample_rate: self.sample_rate, max_block: MAX_BLOCK, model, ..Default::default() };
+        // (A stereo layout gets an instrument built for the stereo mix.)
+        let channels = layout.main_output_channels.map_or(0, |n| n.get()) + layout.aux_output_ports.iter().map(|n| n.get()).sum::<u32>();
+        let cfg = EngineConfig { sample_rate: self.sample_rate, max_block: MAX_BLOCK, model, channels: channels as usize, ..Default::default() };
         let (mut control, mut slot) = piano_control::new(model, cfg);
         control.set_midi_map(params.midi.read().unwrap().clone());
         // The engine starts with the model, live values included.

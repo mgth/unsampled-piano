@@ -170,7 +170,7 @@ pub fn new(model: PianoModel, cfg: EngineConfig) -> (Controller, EngineSlot) {
     let pool = Engine::pool_for(&cfg);
     let cfg = EngineConfig { model, threads: 1, ..cfg };
     let t = Instant::now();
-    let engine = Box::new(Engine::with_instrument(cfg, Arc::new(cfg.quality.instrument(&model, cfg.sample_rate))));
+    let engine = Box::new(Engine::with_instrument(cfg, Arc::new(cfg.instrument(&model))));
     let report = Arc::new(Mutex::new(Report { last_build: Some(t.elapsed()), error: None }));
     let none = f32::NAN.to_bits();
     let shared = Arc::new(Shared { short_term: AtomicU32::new(none), integrated: AtomicU32::new(none), ..Shared::default() });
@@ -400,7 +400,7 @@ fn worker(
         }
         let t = Instant::now();
         let built = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let inst = Arc::new(cfg.quality.instrument(&model, cfg.sample_rate));
+            let inst = Arc::new(cfg.instrument(&model));
             Box::new(Engine::with_instrument(EngineConfig { model, ..cfg }, inst))
         }));
         let mut engine = match built {

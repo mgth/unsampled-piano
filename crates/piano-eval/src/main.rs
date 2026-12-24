@@ -155,7 +155,8 @@ fn write_wav(path: &std::path::Path, x: &[f32], sr: u32) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a = Args::parse();
-    let mut cfg = EngineConfig::default();
+    // Heard in mono, from the stereo mix.
+    let mut cfg = EngineConfig { channels: 2, ..Default::default() };
     if let Some(p) = &a.preset {
         cfg.model = piano_host::load_preset(p)?;
     }
@@ -274,7 +275,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     jobs.sort_by_key(|j| (j.1, j.2));
-    let inst = Arc::new(Instrument::new(cfg.model, cfg.sample_rate));
+    let inst = Arc::new(cfg.instrument(&cfg.model));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let mut lines: Vec<(u8, usize, Vec<String>)> = std::thread::scope(|s| {

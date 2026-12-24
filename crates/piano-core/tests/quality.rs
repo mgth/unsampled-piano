@@ -21,6 +21,33 @@ fn levels_reduce_the_model_only() {
     }
 }
 
+/// Four microphones asking for an output each: a host with room for them gets
+/// them, another the stereo mix, and in each the case's phases are those set
+/// for what it plays, at the first instrument and at a rebuilt one.
+#[test]
+fn the_instrument_is_built_for_the_hosts_outputs() {
+    let model = |per_mic: bool| {
+        let mut m = PianoModel::default();
+        let s = m.soundboard.as_mut().unwrap();
+        (s.case_field, s.case_field_builds, s.case_field_in_power) = (true, true, true);
+        // (The case's field comes from the built board's radiated power.)
+        (s.structure.enabled, s.structure.air, s.structure.below) = (true, true, 800.0);
+        s.outputs_per_mic = per_mic;
+        assert_eq!(s.mics.len(), 4);
+        m
+    };
+    let cfg = |channels| EngineConfig { quality: Quality::Light, channels, ..Default::default() };
+    let phases = |i: &piano_core::instrument::Instrument| i.board.as_ref().unwrap().iter().map(|m| m.outputs).collect::<Vec<_>>();
+    let stereo = phases(&cfg(2).instrument(&model(false)));
+    let apart = phases(&cfg(8).instrument(&model(true)));
+    assert!(stereo != apart);
+    for (channels, separate) in [(1, false), (2, false), (3, false), (4, true), (8, true)] {
+        let e = Engine::new(EngineConfig { model: model(true), ..cfg(channels) });
+        assert_eq!((e.per_mic(), e.channels()), (separate, if separate { 4 } else { 2 }), "{channels} channels");
+        assert!(phases(e.instrument()) == *if separate { &apart } else { &stereo }, "{channels} channels");
+    }
+}
+
 #[test]
 fn a_light_engine_plays() {
     let cfg = EngineConfig { quality: Quality::Light, ..Default::default() };

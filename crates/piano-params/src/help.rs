@@ -1218,6 +1218,18 @@ const HELP: &[(&str, &str, &str)] = &[
          its mean level, the attack fills in as a real one does (docs/attack_rise.md).",
     ),
     (
+        "soundboard.case_field_in_power",
+        "The sound inside the case neither cancels nor doubles the direct sound of any one key: \
+         neighbouring keys sound more alike.",
+        "The case's field (`case_field`) is diffuse: it adds to the direct sound in power, on \
+         average over phases nobody can measure. Off: each mode's phase is drawn once, and some \
+         keys fall on a cancellation, others on a sum. On: the phases are set, the modes' levels \
+         untouched, so that every key's partials from 100 Hz to 6 kHz get that power at each ear. A choice \
+         among phases that are not known, not a measurement. Needs `case_field_builds`, and four \
+         microphones at most: with more, neither has any effect. Nothing \
+         while playing, about 0.2 s more when the instrument is built (docs/case_phase.md).",
+    ),
+    (
         "soundboard.forced_radiation",
         "The strings' partials radiate as the board really answers them, at their own frequency.",
         "Each board mode radiates through its weight at its own frequency, exact for a mode ringing \

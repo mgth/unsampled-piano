@@ -29,6 +29,8 @@ const KEEP: usize = 3;
 struct Rec {
     sample_rate: f64,
     threads: usize,
+    /// Output channels the engine was built for.
+    channels: usize,
     quality: String,
     model: Option<PianoModel>,
     /// (absolute engine sample, event).
@@ -57,6 +59,7 @@ impl BlackBox {
             rec: Mutex::new(Rec {
                 sample_rate: 48_000.0,
                 threads: 1,
+                channels: 2,
                 quality: String::new(),
                 model: None,
                 events: Vec::with_capacity(EVENTS),
@@ -74,10 +77,11 @@ impl BlackBox {
 
     /// A new engine starts: the recording starts over (not on the audio
     /// thread: it allocates).
-    pub fn start(&self, sample_rate: f64, threads: usize, quality: &str, model: PianoModel) {
+    pub fn start(&self, sample_rate: f64, threads: usize, channels: usize, quality: &str, model: PianoModel) {
         let mut r = self.rec.lock().unwrap();
         r.sample_rate = sample_rate;
         r.threads = threads;
+        r.channels = channels;
         r.quality = quality.to_string();
         r.model = Some(model);
         r.events.clear();
@@ -147,10 +151,10 @@ impl BlackBox {
             }
             let cap = r.audio.len();
             let audio: Vec<[f32; 2]> = (0..r.filled).map(|i| r.audio[(r.head + cap - r.filled + i) % cap]).collect();
-            let meta = (r.sample_rate, r.threads, r.quality.clone(), r.clock, r.overflow, self.missed.load(Ordering::Relaxed));
+            let meta = (r.sample_rate, (r.threads, r.channels), r.quality.clone(), r.clock, r.overflow, self.missed.load(Ordering::Relaxed));
             (r.clock - r.filled as u64, meta, r.events.clone(), r.runs.clone(), r.swaps.clone(), audio, model)
         };
-        let (sample_rate, threads, quality, clock, overflow, gaps) = meta;
+        let (sample_rate, (threads, channels), quality, clock, overflow, gaps) = meta;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let dir = root.join(format!("{stamp}"));
         std::fs::create_dir_all(&dir)?;
@@ -159,6 +163,7 @@ impl BlackBox {
         writeln!(f, "# unsampled-piano flight recorder: replay with `unsampled-piano-render replay {}`", dir.display())?;
         writeln!(f, "sample_rate {sample_rate}")?;
         writeln!(f, "threads {threads}")?;
+        writeln!(f, "channels {channels}")?;
         writeln!(f, "quality {quality}")?;
         writeln!(f, "samples {clock}")?;
         writeln!(f, "audio_from {head}")?;
