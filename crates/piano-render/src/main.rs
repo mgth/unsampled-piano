@@ -81,14 +81,15 @@ fn midi_timeline(path: &std::path::Path) -> Result<Timeline, Box<dyn std::error:
     Ok(piano_host::read_midi_file(path)?)
 }
 
-/// Renders a flight recording (crate piano-play's blackbox) with the same
-/// blocks, events, rebuilt instruments, preset, rate, threads and quality,
-/// through the same output stage, writes it, and compares the part the
-/// player kept with what it played.
-fn replay(dir: &std::path::Path, output: &std::path::Path, threads_cli: usize) -> Result<(), Box<dyn std::error::Error>> {
+/// Reads a flight recording's folder (crate piano-play's blackbox), and the
+/// sample its audio starts at.
+fn read_recording(dir: &std::path::Path) -> Result<(piano_control::replay::Recording, u64), Box<dyn std::error::Error>> {
     let text = std::fs::read_to_string(dir.join("events.txt"))?;
     let model = piano_host::load_preset(&dir.join("preset.toml"))?;
     let (mut sr, mut threads, mut quality, mut audio_from) = (48_000.0, 1usize, piano_core::Quality::default(), 0u64);
+    // Recordings made before the line existed do not say whether the player
+    // had an output per microphone: the stereo mix, as they always replayed.
+    let mut channels = 2;
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut events: Vec<(u64, Event)> = Vec::new();
     let mut swaps: Vec<(u64, piano_core::params::PianoModel)> = Vec::new();
@@ -97,6 +98,7 @@ fn replay(dir: &std::path::Path, output: &std::path::Path, threads_cli: usize) -
         match w.as_slice() {
             ["sample_rate", v] => sr = v.parse()?,
             ["threads", v] => threads = v.parse()?,
+            ["channels", v] => channels = v.parse()?,
             ["quality", v] => quality = piano_core::Quality::from_name(v).unwrap_or_default(),
             ["audio_from", v] => audio_from = v.parse()?,
             ["complete", "false"] => eprintln!("warning: the recording overflowed; the replay stops matching where it did"),
@@ -122,11 +124,22 @@ fn replay(dir: &std::path::Path, output: &std::path::Path, threads_cli: usize) -
             _ => {}
         }
     }
-    let threads = if threads_cli > 1 { threads_cli } else { threads };
-    let cfg = EngineConfig { sample_rate: sr, model, quality, threads, ..Default::default() };
+    let cfg = EngineConfig { sample_rate: sr, model, quality, threads, channels, ..Default::default() };
+    Ok((piano_control::replay::Recording { cfg, runs, events, swaps }, audio_from))
+}
+
+/// Renders a flight recording with the same blocks, events, rebuilt
+/// instruments, preset, rate, threads, quality and outputs, through the same
+/// output stage, writes it, and compares the part the player kept with what
+/// it played.
+fn replay(dir: &std::path::Path, output: &std::path::Path, threads_cli: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut rec, audio_from) = read_recording(dir)?;
+    if threads_cli > 1 {
+        rec.cfg.threads = threads_cli;
+    }
+    let (sr, threads) = (rec.cfg.sample_rate, rec.cfg.threads);
     let t0 = std::time::Instant::now();
-    let rebuilt = swaps.len();
-    let rec = piano_control::replay::Recording { cfg, runs, events, swaps };
+    let rebuilt = rec.swaps.len();
     let [l, r] = piano_control::replay::replay(&rec);
     let (total, events) = (l.len(), rec.events);
     let spec = hound::WavSpec { channels: 2, sample_rate: sr as u32, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
@@ -321,4 +334,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("output stage: integrated {lufs}, compressor up to {:.1} dB, limiter up to {:.1} dB", s.compressed_db, s.limited_db);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A recording that says how many outputs the player had is replayed on
+    /// them, one made before that line in stereo: four microphones asking
+    /// for an output each, all panned left (the mix leaves the right silent).
+    #[test]
+    fn a_recording_replays_on_the_outputs_it_names() {
+        let dir = std::env::temp_dir().join(format!("piano-render-replay-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut model = piano_core::params::PianoModel::default();
+        let sb = model.soundboard.as_mut().unwrap();
+        assert_eq!(sb.mics.len(), 4);
+        sb.outputs_per_mic = true;
+        sb.mics.as_mut_slice().iter_mut().for_each(|m| m.pan = -1.0);
+        piano_host::save_preset(&model, &dir.join("preset.toml")).unwrap();
+        for (line, channels, separate) in [("", 2, false), ("channels 2\n", 2, false), ("channels 8\n", 8, true)] {
+            let text = format!("sample_rate 48000\nthreads 1\n{line}quality light\naudio_from 0\nB 128 60\nE 0 on 60 110\n");
+            std::fs::write(dir.join("events.txt"), text).unwrap();
+            let (rec, _) = read_recording(&dir).unwrap();
+            assert_eq!(rec.cfg.channels, channels, "{line:?}");
+            let [l, r] = piano_control::replay::replay(&rec).map(|c| c.iter().fold(0.0f32, |p, x| p.max(x.abs())));
+            assert!(l > 1e-3 && (r > 1e-3) == separate, "{line:?}: left {l}, right {r}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -2119,11 +2119,32 @@ impl PianoModel {
         })
     }
 
+    /// Every key's first partials ([`crate::board::IN_POWER_PARTIALS`] at
+    /// most, within [`crate::board::IN_POWER_RANGE`]): (key, ω in rad/s), the
+    /// fundamentals last.
+    fn key_partials(&self) -> Vec<(u8, f64)> {
+        let notes: Vec<_> = (21..=108u8).map(|n| (n, self.note(n))).collect();
+        (1..=crate::board::IN_POWER_PARTIALS)
+            .rev()
+            .flat_map(|k| {
+                let k = k as f64;
+                notes.iter().map(move |(n, np)| (*n, std::f64::consts::TAU * k * np.f0 * (1.0 + np.b * k * k).sqrt()))
+            })
+            .filter(|&(_, w)| {
+                let (from, to) = crate::board::IN_POWER_RANGE;
+                (from..to).contains(&(w / std::f64::consts::TAU))
+            })
+            .collect()
+    }
+
     /// The soundboard, held and loaded by the strings.
     pub fn board(&self) -> Option<crate::soundboard::Soundboard> {
         self.board_params().map(|p| {
             let mut sb = crate::soundboard::Soundboard::new(p);
             sb.load_strings(&self.damped_strings());
+            if sb.params.case_field_in_power {
+                sb.partials = self.key_partials();
+            }
             sb
         })
     }

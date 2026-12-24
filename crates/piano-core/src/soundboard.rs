@@ -362,6 +362,16 @@ pub struct SoundboardParams {
     /// there from the strike's first sample (docs/attack_rise.md). Through
     /// an all-pass: every partial keeps its level.
     pub case_field_builds: bool,
+    /// The case's field adds to the direct sound in power at every key's
+    /// partials, not on average only. Each mode's phase in that field is
+    /// unknown on a real piano, and drawn once: a key then stood louder or
+    /// weaker than its neighbours by the luck of that draw, dealt again by
+    /// any change to the board. On: the phases start from the draw and are
+    /// moved until each partial of each key, from 100 Hz to 6 kHz, gets at
+    /// each ear the power of the two fields together
+    /// ([`crate::board::case_in_power`]); no mode's level changes. With
+    /// `case_field_builds` only. docs/case_phase.md.
+    pub case_field_in_power: bool,
     /// The strings' partials radiate as the board's forced response at
     /// their own frequency. Each mode's radiation weight is the Rayleigh
     /// integral of its shape at the mode's own frequency, exact for a mode
@@ -620,6 +630,7 @@ impl SoundboardParams {
         case_field: false,
         radiation_delays: false,
         case_field_builds: false,
+        case_field_in_power: false,
         forced_radiation: false,
         bridge_rocking: false,
         bridge_height: 0.033,
@@ -1323,6 +1334,10 @@ pub struct Soundboard {
     /// and on their radiation, as their mass is not the board's. 1 without one.
     above_drive: Vec<f64>,
     above_radiation: f64,
+    /// The keys' partials the engine plays on this board, (key, ω), when
+    /// `PianoModel::board` made it: where the case's field is set in power
+    /// ([`SoundboardParams::case_field_in_power`]).
+    pub partials: Vec<(u8, f64)>,
 }
 
 /// The board's outline in metres (a closed polygon).
@@ -1500,6 +1515,7 @@ impl Soundboard {
             fem_scale: Vec::new(),
             above_drive: Vec::new(),
             above_radiation: 1.0,
+            partials: Vec::new(),
         };
         if p.structure.enabled {
             let fem = crate::fem::board(&p);

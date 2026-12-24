@@ -6,7 +6,7 @@ over all its measures, against the real pianos that do not buzz
 A step is kept if it removes measures from the red without raising the mean gap,
 or lowers the mean gap without adding any to the red. Passes repeat until one
 keeps nothing; the steps are then halved once, and the search goes on."""
-import argparse, hashlib, json, os, re, subprocess, sys, time, traceback
+import argparse, hashlib, json, math, os, re, subprocess, sys, time, tomllib, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "target", "release", "unsampled-piano-compare")
@@ -24,10 +24,11 @@ P = [
     ("ripple", "unison", "width_bass", None, "mul", 1.5, None, 0.01, 1.0),
     ("ripple", "unison", "hit_spread", None, "mul", 1.3, 0.3, 0.02, 2.0),
     ("late decay", "losses", "b2", None, "mul", 1.25, None, 1e-8, 1e-6),
-    # Never under 3.9e-7: lower, the lines measures gain and the keyboard buzzes
-    # (heard twice, docs/compare_search.md, "Third run").
-    ("late decay", "losses", "b2_top", None, "mul", 1.25, None, 3.9e-7, 2e-6),
-    ("late decay", "losses", "b2_high", None, "mul", 1.4, None, 1e-8, 2e-6),
+    # Never under the preset's values: lower, the lines measures gain and the keyboard
+    # buzzes (heard three times, docs/compare_search.md, "Third run"; docs/breadth_and_hold.md).
+    # They hold with the bridge's yield only: without it, WITHOUT_YIELD's floors.
+    ("late decay", "losses", "b2_top", None, "mul", 1.25, None, 3.0e-7, 2e-6),
+    ("late decay", "losses", "b2_high", None, "mul", 1.4, None, 1.5e-7, 2e-6),
     ("late decay", "losses", "b1_floor", None, "add", 0.05, None, 0.0, 1.0),
     ("early decay", "polarization", "radiation", None, "add", 0.1, None, 0.0, 2.0),
     ("early decay", "polarization", "slope", None, "add", 0.25, None, 0.0, 3.0),
@@ -64,6 +65,16 @@ P = [
      ("tuning", "stretch", "k_b", None, "mul", 1.1, None, 0.03, 0.2),
      ("tuning", "stretch", "c", None, "add", 0.3, None, -5.0, 3.0)]
 
+# The floors of the strings' losses without the bridge's yield that the preset's were
+# heard with (`yields`): b2_top's from the third run's listening.
+WITHOUT_YIELD = {("losses", "b2_top"): 3.9e-7, ("losses", "b2_high"): 1e-8}
+# That yield, at least: its conductance (s/kg) and at most its corner (Hz); and the
+# engine's values for what a preset leaves out (SoundboardParams::GRAND_2M).
+HEARD_YIELD = (2.0e-3, 3000.0)
+DEFAULT_YIELD = (1.0e-3, 3000.0)
+# The sustain control's factor on the strings' losses at its end (macros.rs).
+SUSTAIN_LOSS = 3.0
+
 
 def log(msg):
     line = time.strftime("%H:%M:%S ") + msg
@@ -73,44 +84,96 @@ def log(msg):
 
 
 def span(lines, section):
+    """The lines of a table (None: the top one) as (first, past the last); None when
+    the preset has no such header."""
+    header = re.compile(r"\s*\[")
     if section is None:
-        return 0, next((i for i, l in enumerate(lines) if l.startswith("[")), len(lines))
-    start = lines.index(f"[{section}]") + 1
-    return start, next((i for i in range(start, len(lines)) if lines[i].startswith("[")), len(lines))
+        start = 0
+    else:
+        mine = re.compile(rf"\s*\[\s*{re.escape(section)}\s*\]\s*(#.*)?$")
+        at = next((i for i, l in enumerate(lines) if mine.match(l)), None)
+        if at is None:
+            return None
+        start = at + 1
+    return start, next((i for i in range(start, len(lines)) if header.match(lines[i])), len(lines))
 
 
 def fmt(v):
     return repr(round(float(v), 10))
 
 
+def raw(text, sec, key):
+    """A key's value, however the preset writes it; None when absent."""
+    table = tomllib.loads(text)
+    return (table if sec is None else table.get(sec, {})).get(key)
+
+
 def get(text, p):
     _, sec, key, idx, _, _, default, _, _ = p
-    lines = text.split("\n")
-    a, e = span(lines, sec)
-    for i in range(a, e):
-        m = re.match(rf"{re.escape(key)}\s*=\s*(.*)$", lines[i])
-        if m:
-            v = m.group(1).split("#")[0].strip()
-            return float(v) if idx is None else float(v.strip("[]").split(",")[idx])
-    return default
+    v = raw(text, sec, key)
+    if v is None:
+        return default
+    return float(v if idx is None else v[idx])
+
+
+def yields(text):
+    """Whether the preset's bridge yields at least as much as when the strings' lower
+    losses were heard without a buzz."""
+    if raw(text, "soundboard", "bridge_yield") is not True:
+        return False
+    given = (raw(text, "soundboard", k) for k in ("yield_conductance", "yield_corner"))
+    g, corner = (d if v is None else float(v) for v, d in zip(given, DEFAULT_YIELD))
+    return g >= HEARD_YIELD[0] and 0 < corner <= HEARD_YIELD[1]
+
+
+def bounds(text, p):
+    """The range a value is searched in, for this preset. The losses' floors are what
+    the engine plays: the musician's sustain control multiplies the strings' losses by
+    3^-sustain (PianoModel::with_macros), so the preset's own value has its floor
+    divided by it, rounded up to what `fmt` writes."""
+    lo = p[7] if yields(text) else WITHOUT_YIELD.get((p[1], p[2]), p[7])
+    if (p[1], p[2]) in WITHOUT_YIELD:
+        sustain = min(max(float(raw(text, "macros", "sustain") or 0.0), -1.0), 1.0)
+        lo = math.ceil(round(lo * SUSTAIN_LOSS ** sustain * 1e10, 6)) / 1e10
+    return lo, p[8]
 
 
 def put(text, p, value):
+    """The preset with one value changed, the rest of it as written. Exits when the
+    file writes that value in a way this cannot change (a dotted key, an inline table,
+    an array over several lines): the search would score another preset than it tells."""
     _, sec, key, idx, *_ = p
     lines = text.split("\n")
+    if span(lines, sec) is None:
+        lines += [f"[{sec}]", ""]
     a, e = span(lines, sec)
     for i in range(a, e):
-        m = re.match(rf"({re.escape(key)}\s*=\s*)(.*)$", lines[i])
+        m = re.match(rf"(\s*{re.escape(key)}\s*=\s*)(.*)$", lines[i])
         if m:
             if idx is None:
                 lines[i] = m.group(1) + fmt(value)
             else:
                 items = [x.strip() for x in m.group(2).split("#")[0].strip().strip("[]").split(",")]
-                items[idx] = fmt(value)
+                items[idx:idx + 1] = [fmt(value)]
                 lines[i] = m.group(1) + "[" + ", ".join(items) + "]"
-            return "\n".join(lines)
-    lines.insert(a, f"{key} = {fmt(value)}")
-    return "\n".join(lines)
+            break
+    else:
+        lines.insert(a, f"{key} = {fmt(value)}")
+    new = "\n".join(lines)
+    want = tomllib.loads(text)
+    table = want if sec is None else want.setdefault(sec, {})
+    if idx is None:
+        table[key] = float(fmt(value))
+    else:
+        table[key][idx] = float(fmt(value))
+    try:
+        written = tomllib.loads(new) == want
+    except tomllib.TOMLDecodeError:
+        written = False
+    if not written:
+        where = f"under [{sec}]" if sec else "before the first table"
+        sys.exit(f"{label(p)}: the preset writes it in a way this search cannot change; put it on one line of its own {where}")
+    return new
 
 
 # A real grand's C8 hammer strikes at 1/12 to 1/17 of its string (Conklin,
@@ -161,8 +224,12 @@ def within(text):
     floor could not be stepped back over it (the steps are tried from where it stands)."""
     for p in P:
         cur = get(text, p)
-        lo, hi = p[7], p[8]
-        if cur is not None and not lo <= cur <= hi:
+        if cur is None:
+            continue
+        # (Before any scoring: a value the search could not change stops it here.)
+        put(text, p, cur)
+        lo, hi = bounds(text, p)
+        if not lo <= cur <= hi:
             new = min(max(cur, lo), hi)
             log(f"BOUND {label(p)} {cur:.5g} -> {new:.5g}")
             text = put(text, p, new)
@@ -255,7 +322,8 @@ def main():
                         log(f"SKIP {label(p)}: absent")
                         break
                     new = cur * step ** sign if p[4] == "mul" else cur + sign * step
-                    if not p[7] <= new <= p[8]:
+                    lo, hi = bounds(text, p)
+                    if not lo <= new <= hi:
                         break
                     trial = put(text, p, new)
                     off = c8_off(trial)

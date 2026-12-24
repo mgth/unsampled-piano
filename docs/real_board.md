@@ -140,7 +140,7 @@ So the sound is radiated, but not straight at a microphone 40 cm up: a plate nea
 - **Inside the box:** p² = 4ρc·P/R in rms, R = A/(1 − A/S) its room constant. A is the openings plus 10 % of its other surfaces. With the lid at 35° the gap along the rim is 2.1 m², A 2.65 m², R 4.15 m². Outside the box, what leaves spreads over a half-sphere from the board's centre.
 - **Below the Schroeder frequency,** 2000·√(0.161/A) = 490 Hz here, the box's modes stand apart: the power is scaled by f²/(f² + f_S²).
 - **The microphone's pattern:** a cardioid hears a third of a diffuse field's energy.
-- **Phases:** each mode at each microphone has its own fixed phase, the field adding in power.
+- **Phases:** each mode at each microphone has its own fixed phase, the field adding in power on average over the draws; at every key's partials with `case_field_in_power` (docs/case_phase.md, 2026-12-23).
 
 It adds no damping: that energy is already the mode's radiation loss. It takes no fitted value, the 10 % hardly counting beside the openings. It has no build-up either: the box's T60 is about 80 ms, and the field arrives with the direct sound.
 

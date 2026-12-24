@@ -67,9 +67,14 @@ pub struct Renderer {
     quality: Quality,
 }
 
+/// Heard in stereo.
+fn config(quality: Quality) -> EngineConfig {
+    EngineConfig { sample_rate: SR as f64, max_block: BLOCK, quality, channels: 2, ..Default::default() }
+}
+
 impl Renderer {
     pub fn new(model: &PianoModel, quality: Quality) -> Self {
-        Self { inst: Arc::new(quality.instrument(model, SR as f64)), quality }
+        Self { inst: Arc::new(config(quality).instrument(model)), quality }
     }
 
     /// Stereo channels of one note, held [`HOLD`] s.
@@ -89,8 +94,7 @@ impl Renderer {
     }
 
     fn render(&self, midi: u8, velocity: u8, hold: f64, tail: f64) -> [Vec<f32>; 2] {
-        let cfg = EngineConfig { sample_rate: SR as f64, max_block: BLOCK, quality: self.quality, ..Default::default() };
-        let mut engine = Engine::with_instrument(cfg, self.inst.clone());
+        let mut engine = Engine::with_instrument(config(self.quality), self.inst.clone());
         let total = ((hold + tail) * SR as f64).ceil() as usize;
         let frames = total.next_multiple_of(BLOCK);
         let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
