@@ -1,0 +1,62 @@
+From 53ac80cce5267561b7959b16a536be55297ba89a Mon Sep 17 00:00:00 2001
+From: Mathieu GRENET <mathieu@mgth.fr>
+Date: Sun, 27 Dec 2026 19:46:23 +0100
+Subject: [PATCH 2/2] clap: don't request a restart for a latency set in
+ `activate()`
+
+A latency set through the `ActivateContext` is sent to the host when the
+context is dropped. The wrapper was already marked as activated by then,
+so it called `clap_host::request_restart()` and only told the host about
+the new latency during the next activation. The host then deactivated and
+activated the plugin a second time, which drops whatever the plugin was
+playing.
+
+The latency may change during `clap_plugin::activate()`, and
+`clap_host_latency::changed()` may be called while the plugin is being
+activated. Call it right away when the context is dropped instead of
+scheduling a task.
+---
+ crates/nice-plug/src/wrapper/clap/context.rs |  2 +-
+ crates/nice-plug/src/wrapper/clap/wrapper.rs | 13 +++++++++++++
+ 2 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/crates/nice-plug/src/wrapper/clap/context.rs b/crates/nice-plug/src/wrapper/clap/context.rs
+index 4d56e3e5..c31a8309 100644
+--- a/crates/nice-plug/src/wrapper/clap/context.rs
++++ b/crates/nice-plug/src/wrapper/clap/context.rs
+@@ -80,7 +80,7 @@ pub(crate) struct RemoteControlPages<'a> {
+ impl<P: ClapPlugin> Drop for WrapperActivateContext<'_, P> {
+     fn drop(&mut self) {
+         if let Some(samples) = self.pending_requests.latency_changed.take() {
+-            self.wrapper.set_latency_samples(samples)
++            self.wrapper.set_latency_samples_during_activate(samples)
+         }
+     }
+ }
+diff --git a/crates/nice-plug/src/wrapper/clap/wrapper.rs b/crates/nice-plug/src/wrapper/clap/wrapper.rs
+index 4186d053..469a5dcb 100644
+--- a/crates/nice-plug/src/wrapper/clap/wrapper.rs
++++ b/crates/nice-plug/src/wrapper/clap/wrapper.rs
+@@ -1551,6 +1551,19 @@ impl<P: ClapPlugin> Wrapper<P> {
+         }
+     }
+ 
++    /// The same as [`set_latency_samples()`][Self::set_latency_samples()], but for a latency set
++    /// during `clap_plugin::activate()`. The host can be notified immediately in that case. Going
++    /// through [`Task::LatencyChanged`] would request a restart if the plugin is already marked as
++    /// activated by the time the task is handled.
++    pub fn set_latency_samples_during_activate(&self, samples: u32) {
++        let old_latency = self.current_latency.swap(samples, Ordering::SeqCst);
++        if old_latency != samples
++            && let Some(host_latency) = &*self.host_latency.borrow()
++        {
++            unsafe_clap_call! { host_latency=>changed(&*self.host_callback) };
++        }
++    }
++
+     pub fn set_current_voice_capacity(&self, capacity: u32) {
+         match P::CLAP_POLY_MODULATION_CONFIG {
+             Some(config) => {
+-- 
+2.98.0
+
