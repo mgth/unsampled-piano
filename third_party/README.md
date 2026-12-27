@@ -4,10 +4,10 @@
 
 `nice-plug/` is the crate nice-plug 0.4.2 as published on [crates.io](https://crates.io/crates/nice-plug/0.4.2) (sources: [codeberg.org/RustAudio/nice-plug](https://codeberg.org/RustAudio/nice-plug)), under the ISC licence ([LICENSE](nice-plug/LICENSE), copied from the sources: the published crate does not hold it), with two fixes to the latency its wrappers report. The workspace's `Cargo.toml` puts it in place of the published crate (`[patch.crates-io]`); nice-plug's other crates are the published ones.
 
-What changes, each in one file:
+What changes:
 
 - `src/wrapper/vst3/wrapper.rs`: `setupProcessing` gives the activation the process mode the host asks for. As published, it gives the previous one: an export was activated as playing, and playing after an export as an export.
-- `src/wrapper/clap/wrapper.rs`: a latency reported during the activation is told to the host at once. As published, the wrapper asks for a restart, which cuts a note struck in between.
+- `src/wrapper/clap/wrapper.rs` and `context.rs`: a latency reported during the activation is told to the host at once. As published, the wrapper asks for a restart, which cuts a note struck in between.
 
 `crates/piano-plugin/tests/vst3_host.rs` and `clap_host.rs` test both. What it is for: "An offline render" in [docs/limiter.md](../docs/limiter.md).
 

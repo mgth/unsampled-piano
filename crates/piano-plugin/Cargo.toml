@@ -25,4 +25,4 @@ toml.workspace = true
 
 [dev-dependencies]
 clack-host = "0.2.0"
-clack-extensions = { version = "0.2.0", features = ["clack-host", "latency", "render"] }
+clack-extensions = { version = "0.2.0", features = ["clack-host", "latency", "render", "thread-check"] }

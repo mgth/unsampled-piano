@@ -1551,6 +1551,19 @@ impl<P: ClapPlugin> Wrapper<P> {
         }
     }
 
+    /// The same as [`set_latency_samples()`][Self::set_latency_samples()], but for a latency set
+    /// during `clap_plugin::activate()`. The host can be notified immediately in that case. Going
+    /// through [`Task::LatencyChanged`] would request a restart if the plugin is already marked as
+    /// activated by the time the task is handled.
+    pub fn set_latency_samples_during_activate(&self, samples: u32) {
+        let old_latency = self.current_latency.swap(samples, Ordering::SeqCst);
+        if old_latency != samples
+            && let Some(host_latency) = &*self.host_latency.borrow()
+        {
+            unsafe_clap_call! { host_latency=>changed(&*self.host_callback) };
+        }
+    }
+
     pub fn set_current_voice_capacity(&self, capacity: u32) {
         match P::CLAP_POLY_MODULATION_CONFIG {
             Some(config) => {
@@ -1778,6 +1791,8 @@ impl<P: ClapPlugin> Wrapper<P> {
                             // Also store this for later, so we can reinitialize the plugin after restoring state
                             wrapper.current_buffer_config.store(Some(buffer_config));
 
+                            wrapper.is_activated.store(true, Ordering::SeqCst);
+
                             result = true;
 
                             break;
@@ -1803,13 +1818,6 @@ impl<P: ClapPlugin> Wrapper<P> {
 
         // NOTE: This needs to be dropped after the `plugin` lock to avoid deadlocks
         drop(activate_context);
-
-        // NOTE: This needs to be set after dropping the context. The host is told about a latency
-        //       change made during the activation at that point, and that's allowed while the plugin
-        //       is still being activated. An already activated plugin would request a restart.
-        if result {
-            wrapper.is_activated.store(true, Ordering::SeqCst);
-        }
 
         result
     }

@@ -24,7 +24,7 @@ The patch parses the mode first and stores the config with it. Nothing else in `
 
 CLAP allows this without a restart (`clap/ext/latency.h`): "The latency is only allowed to change during plugin->activate", and `changed()` is marked `[main-thread & being-activated]`.
 
-The patch sets `is_activated` after dropping the context, so `changed()` is called during the activation. A latency changed at any other time still requests a restart, as before.
+The patch gives a latency set in `activate()` its own path: the context calls `changed()` directly, still inside `clap_plugin::activate()`. It no longer goes through the task queue, where it would also be handled too late if the wrapper does not recognise the main thread (a host without the thread-check extension that created the plugin on another thread). A latency changed at any other time still requests a restart, as before.
 
 To reproduce, open a plugin that reports a non-zero latency in its first `activate()`, in a host that implements the latency extension: 0.4.2 calls `request_restart()` once, the patched wrapper calls `changed()` once and never `request_restart()`.
 

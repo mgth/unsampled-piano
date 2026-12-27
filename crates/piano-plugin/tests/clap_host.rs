@@ -9,10 +9,11 @@
 //! is missing or older than the workspace's sources.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::render::{PluginRender, RenderMode};
+use clack_extensions::thread_check::{HostThreadCheck, HostThreadCheckImpl};
 use clack_host::events::event_types::{NoteOffEvent, NoteOnEvent, ParamValueEvent};
 use clack_host::prelude::*;
 use clack_host::utils::ClapId;
@@ -296,9 +297,21 @@ fn an_ordinary_reactivation_starts_from_silence() {
     assert!(rms(&first) < 1e-6, "the released note carried over: rms {}", rms(&first));
 }
 
-/// A host with the latency extension, which counts what the plugin asks.
+/// A host with the latency extension, which counts the restarts asked for.
+/// With the flag set, the plugin takes the main thread for another, as
+/// nice-plug does when a host without the thread-check extension created
+/// the plugin on a worker thread (which CLAP allows).
 #[derive(Default)]
-struct Restarts(AtomicUsize);
+struct Restarts(AtomicUsize, AtomicBool);
+
+impl HostThreadCheckImpl for Restarts {
+    fn is_main_thread(&self) -> bool {
+        !self.1.load(Ordering::Relaxed)
+    }
+    fn is_audio_thread(&self) -> bool {
+        true
+    }
+}
 
 impl SharedHandler<'_> for Restarts {
     fn request_restart(&self) {
@@ -327,7 +340,7 @@ impl HostHandlers for LatencyHost {
     type AudioProcessor<'a> = ();
 
     fn declare_extensions(builder: &mut HostExtensions<Self>, _shared: &Self::Shared<'_>) {
-        builder.register::<HostLatency>();
+        builder.register::<HostLatency>().register::<HostThreadCheck>();
     }
 }
 
@@ -366,8 +379,9 @@ impl Session {
 
     /// One activation: `blocks` blocks played, middle C struck at the
     /// first frame if `strike`, the look-ahead automated there if any. As
-    /// a host does, the plugin is deactivated and activated again after
-    /// the first block if it asked for a restart. The left channel, the
+    /// a host does, the plugin's callback for the main thread runs after the
+    /// first block, and the plugin is deactivated and activated again there
+    /// if it asked for a restart. The left channel, the
     /// latency reported by the activation, and the restarts done.
     fn play(&mut self, blocks: usize, strike: bool, lookahead_ms: Option<f64>) -> (Vec<f32>, u32, usize) {
         let config = PluginAudioConfiguration { sample_rate: SR, min_frames_count: 1, max_frames_count: BLOCK as u32 };
@@ -380,6 +394,9 @@ impl Session {
         let mut processor = self.0.activate(|_, _| (), config).expect("activates").start_processing().expect("starts");
         let latency = self.latency();
         for b in 0..blocks {
+            if b == 1 {
+                self.0.call_on_main_thread_callback();
+            }
             if b == 1 && self.0.access_shared_handler(|s| s.0.load(Ordering::Relaxed)) > 0 {
                 restarts += 1;
                 self.0.deactivate(processor.stop_processing());
@@ -410,27 +427,30 @@ impl Session {
 /// A project with 2 ms of look-ahead opened, and a note struck at once:
 /// the host learns the latency during the activation, no restart is asked
 /// for, and the note rings on (review of #110, remark 24; third_party/
-/// README.md).
+/// README.md). The same when the plugin does not know the main thread.
 #[test]
 fn a_note_struck_right_after_the_activation_rings_on() {
     if let Some(why) = unusable_plugin() {
         eprintln!("SKIPPED: {why}; run `cargo build -p piano-plugin` before the tests");
         return;
     }
-    let mut session = Session::new();
-    // The look-ahead set, as a project would restore it, takes effect in
-    // the latency at the next activation.
-    let (_, latency, _) = session.play(1, false, Some(2.0));
-    assert_eq!((latency, session.asked()), (0, (0, 0)));
+    for unknown_thread in [false, true] {
+        let mut session = Session::new();
+        session.0.access_shared_handler(|s| s.1.store(unknown_thread, Ordering::Relaxed));
+        // The look-ahead set, as a project would restore it, takes effect in
+        // the latency at the next activation.
+        let (_, latency, _) = session.play(1, false, Some(2.0));
+        assert_eq!((latency, session.asked()), (0, (0, 0)));
 
-    let (out, latency, restarts) = session.play(20, true, None);
-    assert_eq!(latency, 96);
-    let after = rms(&out[BLOCK..]);
-    assert!(after > 1e-3, "the note was cut: rms {after} after the first block, {restarts} restart(s)");
-    assert_eq!(session.asked(), (0, 1), "(restarts asked for, latency changes told)");
-    // Nothing changed since: nothing is told.
-    session.play(1, false, None);
-    assert_eq!(session.asked(), (0, 0));
+        let (out, latency, restarts) = session.play(20, true, None);
+        assert_eq!(latency, 96);
+        let after = rms(&out[BLOCK..]);
+        assert!(after > 1e-3, "the note was cut: rms {after} after the first block, {restarts} restart(s)");
+        assert_eq!(session.asked(), (0, 1), "(restarts asked for, latency changes told)");
+        // Nothing changed since: nothing is told.
+        session.play(1, false, None);
+        assert_eq!(session.asked(), (0, 0));
+    }
 }
 
 /// Playing, an export, playing again: the export's latency is the longest
