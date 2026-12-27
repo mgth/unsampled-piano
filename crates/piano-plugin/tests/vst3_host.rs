@@ -43,7 +43,7 @@ impl IComponentHandlerTrait for Handler {
         kResultOk
     }
     unsafe fn restartComponent(&self, flags: int32) -> tresult {
-        if flags & RestartFlags_::kLatencyChanged as i32 != 0 {
+        if flags & RestartFlags_::kLatencyChanged != 0 {
             self.latency_changes.set(self.latency_changes.get() + 1);
         }
         kResultOk
@@ -128,6 +128,9 @@ fn param_id(id: &str) -> ParamID {
     id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) & !(1 << 31)
 }
 
+/// An automated change: the block, the parameter, its normalised value.
+type Change<'a> = (usize, &'a str, f64);
+
 /// The plugin as a host holds it.
 struct Instance {
     component: ComPtr<IComponent>,
@@ -185,9 +188,9 @@ impl Instance {
     }
 
     /// Renders `blocks` in the mode activated: middle C from the first
-    /// frame, `changes` (block, parameter, normalised value) automated.
+    /// frame, `changes` automated.
     /// The left channel.
-    fn render(&self, mode: i32, blocks: usize, changes: &[(usize, &str, f64)]) -> Vec<f32> {
+    fn render(&self, mode: i32, blocks: usize, changes: &[Change]) -> Vec<f32> {
         let mut out = Vec::with_capacity(blocks * BLOCK);
         let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
         // SAFETY: the buffers and the lists outlive the call that reads them.
@@ -215,6 +218,11 @@ impl Instance {
                     processContext: null_mut(),
                 };
                 assert_eq!(self.processor.process(&mut data), kResultOk);
+                // The automation reached the plugin.
+                for &(_, id, v) in changes.iter().filter(|c| c.0 == b) {
+                    let now = self.controller.getParamNormalized(param_id(id));
+                    assert!((now - v).abs() < 1e-6, "{id} is {now} after the block that sets it to {v}");
+                }
                 out.extend_from_slice(&l);
             }
             assert_eq!(self.processor.setProcessing(0), kResultOk);
@@ -282,7 +290,7 @@ fn an_export_stays_aligned_whatever_the_automation() {
     assert_eq!(live.activate(REALTIME, SR), 0);
     let live = live.render(REALTIME, blocks, &[]);
     assert!(live.iter().any(|x| x.abs() > 1e-3), "middle C too quiet");
-    let cases: [(&str, &[(usize, &str, f64)]); 4] = [
+    let cases: [(&str, &[Change]); 4] = [
         ("no automation", &[]),
         ("look-ahead from the first block", &[(0, "limiter_lookahead_ms", 1.0)]),
         ("look-ahead later", &[(5, "limiter_lookahead_ms", 1.0), (20, "limiter_lookahead_ms", 0.2)]),

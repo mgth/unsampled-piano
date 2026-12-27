@@ -36,15 +36,34 @@ impl HostHandlers for Host {
     type AudioProcessor<'a> = ();
 }
 
-/// The cdylib of this test's profile (target/<profile>/): .so, .dll or
-/// .dylib. Cargo puts the test's binary in deps/ there, or deeper
-/// (build/<package>/<hash>/out/) in its newer layout.
+/// Cargo's directory for this profile (target/<profile>/), from the place
+/// of a test's binary: in deps/ there, or in build/<package>/<hash>/out/
+/// in Cargo's newer layout. Nowhere else: the library found there is
+/// loaded, so it must be this build's.
+fn profile_dir(exe: &std::path::Path) -> Option<&std::path::Path> {
+    let named = |d: &std::path::Path, name: &str| d.file_name().is_some_and(|n| n == name);
+    let dir = exe.parent()?;
+    if named(dir, "deps") {
+        return dir.parent();
+    }
+    let build = dir.ancestors().nth(3)?;
+    if named(dir, "out") && named(build, "build") { build.parent() } else { None }
+}
+
+/// This profile's cdylib: .so, .dll or .dylib.
 fn plugin_path() -> std::path::PathBuf {
     let exe = std::env::current_exe().unwrap();
     let name = format!("{}piano_plugin{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
-    // Not beside the binary: a copy left there may be another build's.
-    let mut above = exe.ancestors().skip(2).map(|d| d.join(&name));
-    above.clone().find(|p| p.exists()).unwrap_or_else(|| above.next().unwrap())
+    profile_dir(&exe).unwrap_or_else(|| panic!("{} is not where Cargo builds tests", exe.display())).join(name)
+}
+
+#[test]
+fn the_plugin_is_looked_for_in_the_profile_directory_only() {
+    let dir = |exe: &str| profile_dir(std::path::Path::new(exe)).map(|d| d.to_str().unwrap().to_owned());
+    assert_eq!(dir("/w/target/debug/deps/clap_host-1"), Some("/w/target/debug".into()));
+    assert_eq!(dir("/w/target/debug/build/piano-plugin/1c26/out/clap_host-1c26"), Some("/w/target/debug".into()));
+    assert_eq!(dir("/w/elsewhere/clap_host-1"), None);
+    assert_eq!(dir("/w/a/b/c/out/clap_host-1"), None);
 }
 
 /// Why the built plugin cannot be tested, if so ([`find_unusable`]). In
