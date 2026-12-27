@@ -947,6 +947,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "clack-extensions"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "733d43b7ebd76a65931e8de2aa077200add4902514f4bda941c99326c14937dd"
+dependencies = [
+ "bitflags 2.13.2",
+ "clack-common",
+ "clack-host",
+ "clap-sys",
+]
+
+[[package]]
 name = "clack-host"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2843,8 +2855,6 @@ dependencies = [
 [[package]]
 name = "nice-plug"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f47be74bed3e8aa17bb055d4ff89af1fb016aa0d2756cd9b6c029a3743676a5"
 dependencies = [
  "anyhow",
  "anymap3",
@@ -3715,6 +3725,7 @@ dependencies = [
 name = "piano-plugin"
 version = "0.2.1"
 dependencies = [
+ "clack-extensions",
  "clack-host",
  "egui",
  "nice-plug",

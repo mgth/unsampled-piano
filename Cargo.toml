@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["third_party/nice-plug"]
 
 [workspace.package]
 version = "0.2.1"
@@ -40,6 +41,11 @@ criterion = "0.8"
 assert_no_alloc = "1.1"
 egui = "0.37.0"
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "accesskit"] }
+
+# nice-plug 0.4.2 with two small fixes to the latency its wrappers report:
+# see third_party/README.md (what changed, how to check it, when to drop it).
+[patch.crates-io]
+nice-plug = { path = "third_party/nice-plug" }
 
 [profile.release]
 codegen-units = 1
