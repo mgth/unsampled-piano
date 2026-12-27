@@ -1,0 +1,51 @@
+From 024dfe2cf846530d3aeaa071aaf92531acec94f3 Mon Sep 17 00:00:00 2001
+From: Mathieu GRENET <mathieu@mgth.fr>
+Date: Sun, 27 Dec 2026 18:22:37 +0100
+Subject: [PATCH 2/2] clap: don't request a restart for a latency set in
+ `activate()`
+
+A latency set through the `ActivateContext` is sent to the host when the
+context is dropped. The wrapper was already marked as activated by then,
+so it called `clap_host::request_restart()` and only told the host about
+the new latency during the next activation. The host then deactivated and
+activated the plugin a second time, which drops whatever the plugin was
+playing.
+
+The latency may change during `clap_plugin::activate()`, and
+`clap_host_latency::changed()` may be called while the plugin is being
+activated. Mark the plugin as activated after dropping the context, so
+that the host is told right away and nothing is restarted.
+---
+ crates/nice-plug/src/wrapper/clap/wrapper.rs | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/crates/nice-plug/src/wrapper/clap/wrapper.rs b/crates/nice-plug/src/wrapper/clap/wrapper.rs
+index 4186d053..c0931331 100644
+--- a/crates/nice-plug/src/wrapper/clap/wrapper.rs
++++ b/crates/nice-plug/src/wrapper/clap/wrapper.rs
+@@ -1778,8 +1778,6 @@ impl<P: ClapPlugin> Wrapper<P> {
+                             // Also store this for later, so we can reinitialize the plugin after restoring state
+                             wrapper.current_buffer_config.store(Some(buffer_config));
+ 
+-                            wrapper.is_activated.store(true, Ordering::SeqCst);
+-
+                             result = true;
+ 
+                             break;
+@@ -1806,6 +1804,13 @@ impl<P: ClapPlugin> Wrapper<P> {
+         // NOTE: This needs to be dropped after the `plugin` lock to avoid deadlocks
+         drop(activate_context);
+ 
++        // NOTE: This needs to be set after dropping the context. The host is told about a latency
++        //       change made during the activation at that point, and that's allowed while the plugin
++        //       is still being activated. An already activated plugin would request a restart.
++        if result {
++            wrapper.is_activated.store(true, Ordering::SeqCst);
++        }
++
+         result
+     }
+ 
+-- 
+2.98.0
+

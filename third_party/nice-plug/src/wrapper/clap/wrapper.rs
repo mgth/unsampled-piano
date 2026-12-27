@@ -1778,8 +1778,6 @@ impl<P: ClapPlugin> Wrapper<P> {
                             // Also store this for later, so we can reinitialize the plugin after restoring state
                             wrapper.current_buffer_config.store(Some(buffer_config));
 
-                            wrapper.is_activated.store(true, Ordering::SeqCst);
-
                             result = true;
 
                             break;
@@ -1805,6 +1803,13 @@ impl<P: ClapPlugin> Wrapper<P> {
 
         // NOTE: This needs to be dropped after the `plugin` lock to avoid deadlocks
         drop(activate_context);
+
+        // NOTE: This needs to be set after dropping the context. The host is told about a latency
+        //       change made during the activation at that point, and that's allowed while the plugin
+        //       is still being activated. An already activated plugin would request a restart.
+        if result {
+            wrapper.is_activated.store(true, Ordering::SeqCst);
+        }
 
         result
     }

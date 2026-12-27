@@ -1,0 +1,53 @@
+From 91c27f6809ab0ae1e852debd44b55a019405c605 Mon Sep 17 00:00:00 2001
+From: Mathieu GRENET <mathieu@mgth.fr>
+Date: Sun, 27 Dec 2026 18:22:37 +0100
+Subject: [PATCH 1/2] vst3: pass the new process mode to `Plugin::activate()`
+
+`IAudioProcessor::setupProcessing()` stored the `BufferConfig` before it
+parsed the mode of the new setup, so the config held the mode the host was
+leaving. `IComponent::setActive()` hands that config to
+`Plugin::activate()`: a plugin was activated as realtime for an offline
+render, then as offline for the playback after it.
+
+Parse the mode first, then store the config with it.
+---
+ crates/nice-plug/src/wrapper/vst3/wrapper.rs | 16 ++++++++--------
+ 1 file changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/crates/nice-plug/src/wrapper/vst3/wrapper.rs b/crates/nice-plug/src/wrapper/vst3/wrapper.rs
+index da09c6df..617fc2b5 100644
+--- a/crates/nice-plug/src/wrapper/vst3/wrapper.rs
++++ b/crates/nice-plug/src/wrapper/vst3/wrapper.rs
+@@ -986,14 +986,6 @@ impl<P: Vst3Plugin> IAudioProcessorTrait for Wrapper<P> {
+         let setup = unsafe { &*setup };
+         crate::nice_debug_assert_eq!(setup.symbolicSampleSize, K_SYMBOLIC_SAMPLE_SIZE_32);
+ 
+-        // This is needed when activating the plugin and when restoring state
+-        self.inner.current_buffer_config.store(Some(BufferConfig {
+-            sample_rate: setup.sampleRate as f32,
+-            min_buffer_size: None,
+-            max_buffer_size: setup.maxSamplesPerBlock as u32,
+-            process_mode: self.inner.current_process_mode.load(),
+-        }));
+-
+         #[allow(clippy::unnecessary_cast)]
+         const K_REALTIME: i32 = ProcessModes_::kRealtime as i32;
+         #[allow(clippy::unnecessary_cast)]
+@@ -1015,6 +1007,14 @@ impl<P: Vst3Plugin> IAudioProcessorTrait for Wrapper<P> {
+         };
+         self.inner.current_process_mode.store(mode);
+ 
++        // This is needed when activating the plugin and when restoring state
++        self.inner.current_buffer_config.store(Some(BufferConfig {
++            sample_rate: setup.sampleRate as f32,
++            min_buffer_size: None,
++            max_buffer_size: setup.maxSamplesPerBlock as u32,
++            process_mode: mode,
++        }));
++
+         // Initializing the plugin happens in `IAudioProcessor::set_active()` because the host may
+         // still change the channel layouts at this point
+ 
+-- 
+2.98.0
+

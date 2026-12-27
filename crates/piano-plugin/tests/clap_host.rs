@@ -5,9 +5,14 @@
 //!
 //! `cargo test` links the plugin's rlib, not its cdylib: build it first,
 //!   cargo build -p piano-plugin && cargo test -p piano-plugin
-//! The test is skipped (with a message) when the cdylib is missing or older
-//! than the workspace's sources.
+//! The tests are skipped (with a message; in CI they fail) when the cdylib
+//! is missing or older than the workspace's sources.
 
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
+use clack_extensions::render::{PluginRender, RenderMode};
 use clack_host::events::event_types::{NoteOffEvent, NoteOnEvent, ParamValueEvent};
 use clack_host::prelude::*;
 use clack_host::utils::ClapId;
@@ -31,24 +36,35 @@ impl HostHandlers for Host {
     type AudioProcessor<'a> = ();
 }
 
-/// The cdylib next to this test's binary (target/<profile>/): .so, .dll
-/// or .dylib.
+/// The cdylib of this test's profile (target/<profile>/): .so, .dll or
+/// .dylib. Cargo puts the test's binary in deps/ there, or deeper
+/// (build/<package>/<hash>/out/) in its newer layout.
 fn plugin_path() -> std::path::PathBuf {
     let exe = std::env::current_exe().unwrap();
     let name = format!("{}piano_plugin{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
-    exe.parent().and_then(|d| d.parent()).unwrap().join(name)
+    // Not beside the binary: a copy left there may be another build's.
+    let mut above = exe.ancestors().skip(2).map(|d| d.join(&name));
+    above.clone().find(|p| p.exists()).unwrap_or_else(|| above.next().unwrap())
 }
 
-/// Why the built plugin cannot be tested, if so: missing, or older than a
-/// source file of the workspace's crates (tests and examples aside).
+/// Why the built plugin cannot be tested, if so ([`find_unusable`]). In
+/// CI, which builds it first, that fails the test instead of skipping it.
 fn unusable_plugin() -> Option<String> {
+    let why = find_unusable();
+    assert!(why.is_none() || std::env::var_os("CI").is_none(), "{}", why.unwrap());
+    why
+}
+
+/// The plugin is missing, or older than a source file of the workspace's
+/// crates or of nice-plug's copy (tests and examples aside).
+fn find_unusable() -> Option<String> {
     let path = plugin_path();
     let built = match std::fs::metadata(&path).and_then(|m| m.modified()) {
         Ok(t) => t,
         Err(_) => return Some(format!("{} not built", path.display())),
     };
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut stack = vec![crates.to_path_buf()];
+    let mut stack = vec![crates.to_path_buf(), crates.parent().unwrap().join("third_party")];
     while let Some(dir) = stack.pop() {
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let p = e.path();
@@ -259,4 +275,163 @@ fn an_ordinary_reactivation_starts_from_silence() {
         instance.deactivate(processor);
     }
     assert!(rms(&first) < 1e-6, "the released note carried over: rms {}", rms(&first));
+}
+
+/// A host with the latency extension, which counts what the plugin asks.
+#[derive(Default)]
+struct Restarts(AtomicUsize);
+
+impl SharedHandler<'_> for Restarts {
+    fn request_restart(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+    fn request_process(&self) {}
+    fn request_callback(&self) {}
+}
+
+#[derive(Default)]
+struct LatencyChanges(Cell<usize>);
+
+impl MainThreadHandler<'_> for LatencyChanges {}
+
+impl HostLatencyImpl for LatencyChanges {
+    fn changed(&self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+struct LatencyHost;
+
+impl HostHandlers for LatencyHost {
+    type Shared<'a> = Restarts;
+    type MainThread<'a> = LatencyChanges;
+    type AudioProcessor<'a> = ();
+
+    fn declare_extensions(builder: &mut HostExtensions<Self>, _shared: &Self::Shared<'_>) {
+        builder.register::<HostLatency>();
+    }
+}
+
+/// The plugin in a [`LatencyHost`].
+struct Session(PluginInstance<LatencyHost>);
+
+impl Session {
+    fn new() -> Self {
+        let host_info = HostInfo::new("piano tests", "piano", "https://example.com", "0.1").unwrap();
+        // SAFETY: our own plugin, built by this workspace.
+        let entry = unsafe { PluginEntry::load(plugin_path()) }.expect("plugin loads");
+        let factory = entry.get_plugin_factory().expect("plugin factory");
+        let id = factory.plugin_descriptors().next().expect("one plugin").id().unwrap().to_owned();
+        let host = |_: &_| LatencyChanges::default();
+        Self(PluginInstance::<LatencyHost>::new(|_| Restarts::default(), host, &entry, &id, &host_info).expect("instance"))
+    }
+
+    fn set_mode(&mut self, mode: RenderMode) {
+        let plugin = self.0.plugin_handle();
+        let render: PluginRender = plugin.get_extension().expect("render extension");
+        render.set(&plugin, mode).expect("mode set");
+    }
+
+    fn latency(&mut self) -> u32 {
+        let plugin = self.0.plugin_handle();
+        let latency: PluginLatency = plugin.get_extension().expect("latency extension");
+        latency.get(&plugin)
+    }
+
+    /// The restarts the plugin asked for, and the latency changes it told
+    /// the host of, since the last call.
+    fn asked(&mut self) -> (usize, usize) {
+        let restarts = self.0.access_shared_handler(|s| s.0.swap(0, Ordering::Relaxed));
+        (restarts, self.0.access_handler(|m| m.0.replace(0)))
+    }
+
+    /// One activation: `blocks` blocks played, middle C struck at the
+    /// first frame if `strike`, the look-ahead automated there if any. As
+    /// a host does, the plugin is deactivated and activated again after
+    /// the first block if it asked for a restart. The left channel, the
+    /// latency reported by the activation, and the restarts done.
+    fn play(&mut self, blocks: usize, strike: bool, lookahead_ms: Option<f64>) -> (Vec<f32>, u32, usize) {
+        let config = PluginAudioConfiguration { sample_rate: SR, min_frames_count: 1, max_frames_count: BLOCK as u32 };
+        let mut events = EventBuffer::with_capacity(8);
+        let mut out_events = EventBuffer::with_capacity(8);
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        let mut out_ports = AudioPorts::with_capacity(2, 1);
+        let mut out = Vec::new();
+        let mut restarts = 0;
+        let mut processor = self.0.activate(|_, _| (), config).expect("activates").start_processing().expect("starts");
+        let latency = self.latency();
+        for b in 0..blocks {
+            if b == 1 && self.0.access_shared_handler(|s| s.0.load(Ordering::Relaxed)) > 0 {
+                restarts += 1;
+                self.0.deactivate(processor.stop_processing());
+                processor = self.0.activate(|_, _| (), config).expect("activates").start_processing().expect("starts");
+            }
+            events.clear();
+            if b == 0 && strike {
+                events.push(&NoteOnEvent::new(0, Pckn::new(0u16, 0u16, 60u16, 0u32), 0.8));
+            }
+            if let Some(ms) = lookahead_ms.filter(|_| b == 0) {
+                events.push(&ParamValueEvent::new(0, param_id("limiter_lookahead_ms"), Pckn::match_all(), ms / 5.0));
+            }
+            let input = InputAudioBuffers::empty();
+            let mut output = out_ports.with_output_buffers([AudioPortBuffer {
+                latency: 0,
+                channels: AudioPortBufferType::f32_output_only([l.as_mut_slice(), r.as_mut_slice()].into_iter()),
+            }]);
+            processor
+                .process(&input, &mut output, &InputEvents::from_buffer(&events), &mut OutputEvents::from_buffer(&mut out_events), None, None)
+                .expect("processes");
+            out.extend_from_slice(&l);
+        }
+        self.0.deactivate(processor.stop_processing());
+        (out, latency, restarts)
+    }
+}
+
+/// A project with 2 ms of look-ahead opened, and a note struck at once:
+/// the host learns the latency during the activation, no restart is asked
+/// for, and the note rings on (review of #110, remark 24; third_party/
+/// README.md).
+#[test]
+fn a_note_struck_right_after_the_activation_rings_on() {
+    if let Some(why) = unusable_plugin() {
+        eprintln!("SKIPPED: {why}; run `cargo build -p piano-plugin` before the tests");
+        return;
+    }
+    let mut session = Session::new();
+    // The look-ahead set, as a project would restore it, takes effect in
+    // the latency at the next activation.
+    let (_, latency, _) = session.play(1, false, Some(2.0));
+    assert_eq!((latency, session.asked()), (0, (0, 0)));
+
+    let (out, latency, restarts) = session.play(20, true, None);
+    assert_eq!(latency, 96);
+    let after = rms(&out[BLOCK..]);
+    assert!(after > 1e-3, "the note was cut: rms {after} after the first block, {restarts} restart(s)");
+    assert_eq!(session.asked(), (0, 1), "(restarts asked for, latency changes told)");
+    // Nothing changed since: nothing is told.
+    session.play(1, false, None);
+    assert_eq!(session.asked(), (0, 0));
+}
+
+/// Playing, an export, playing again: the export's latency is the longest
+/// look-ahead, and each activation tells the host without a restart.
+#[test]
+fn an_export_reports_its_latency_without_a_restart() {
+    if let Some(why) = unusable_plugin() {
+        eprintln!("SKIPPED: {why}; run `cargo build -p piano-plugin` before the tests");
+        return;
+    }
+    let mut session = Session::new();
+    let mut heard = Vec::new();
+    for (mode, expected, told) in [(RenderMode::Realtime, 0, 0), (RenderMode::Offline, 240, 1), (RenderMode::Realtime, 0, 1)] {
+        session.set_mode(mode);
+        let (out, latency, _) = session.play(20, true, None);
+        assert_eq!(latency, expected, "{mode:?}");
+        assert_eq!(session.asked(), (0, told), "{mode:?}: (restarts asked for, latency changes told)");
+        heard.push(out);
+    }
+    // The same samples, the export's latency later.
+    assert!(heard[1][240..] == heard[0][..heard[0].len() - 240], "the export differs from what is played");
+    assert!(heard[2] == heard[0], "playing after the export differs");
 }
